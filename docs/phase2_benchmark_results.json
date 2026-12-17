@@ -1,0 +1,51 @@
+{
+  "benchmark_config": {
+    "seed": 2026,
+    "tables": 40,
+    "total_capacity": 410,
+    "initial_guests": 400,
+    "added_guests": 10,
+    "cancelled_guests": 5,
+    "time_limit_seconds": 5.0,
+    "num_workers": 4
+  },
+  "initial_plan": {
+    "version": 1,
+    "validation_status": "VALID_WITH_SOFT_VIOLATIONS",
+    "hard_violations": 0,
+    "soft_violations": 32
+  },
+  "A_full_reoptimization_no_movement_min": {
+    "solver_status": "FEASIBLE",
+    "validation_status": "VALID_WITH_SOFT_VIOLATIONS",
+    "solve_duration_ms": 5986.49,
+    "objective_value": 4023.0,
+    "active_guests_before": 400,
+    "active_guests_after": 405,
+    "existing_guests_moved": 305,
+    "tables_affected_count": 38,
+    "hard_violations": 0,
+    "soft_preference_violations": 32,
+    "independently_valid": true,
+    "diagnostics": [
+      "Solver returned feasible solution within 5.0s time limit (not proven optimal)."
+    ]
+  },
+  "B_minimal_perturbation_reoptimization": {
+    "solver_status": "FEASIBLE",
+    "validation_status": "VALID_WITH_SOFT_VIOLATIONS",
+    "solve_duration_ms": 5469.37,
+    "objective_value": 4001.0,
+    "active_guests_before": 400,
+    "active_guests_after": 405,
+    "existing_guests_moved": 1,
+    "tables_affected_count": 7,
+    "hard_violations": 0,
+    "soft_preference_violations": 34,
+    "independently_valid": true,
+    "diagnostics": [
+      "Lexicographic solve returned feasible plan (Stage1=OPTIMAL, Stage2=FEASIBLE).",
+      "Lexicographic Stage 1 weighted movement cost bound: 10."
+    ]
+  }
+}

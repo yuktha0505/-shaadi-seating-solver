@@ -1,33 +1,52 @@
-"""Storage abstraction prepared for Phase 2 AWS DynamoDB & S3 integration."""
+"""Storage abstraction for versioned seating plans (in-memory for Phase 2; DynamoDB/S3 planned)."""
 
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from typing import Dict, Optional
 
-from app.models.domain import OptimizationResult
+from app.models.domain import StoredSeatingPlan
 
 
 class SeatingPlanStore(ABC):
-    """Abstract repository interface for persisting optimization plans."""
+    """Abstract repository interface for persisting versioned seating plans."""
 
     @abstractmethod
-    def save_plan(self, plan_id: str, result: OptimizationResult) -> None:
-        """Persist an optimization result."""
+    def save_plan(self, plan: StoredSeatingPlan) -> None:
+        """Persist a seating plan snapshot."""
 
     @abstractmethod
-    def get_plan(self, plan_id: str) -> Optional[OptimizationResult]:
-        """Retrieve a previously persisted optimization result."""
+    def get_plan(self, plan_id: str) -> Optional[StoredSeatingPlan]:
+        """Retrieve a deep copy of a persisted seating plan by ID."""
+
+    @abstractmethod
+    def clear(self) -> None:
+        """Clear stored plans (primarily for isolated tests)."""
 
 
 class InMemoryPlanStore(SeatingPlanStore):
-    """Simple in-memory store used during Phase 1 local development and tests."""
+    """
+    In-memory versioned plan store for local development and tests.
+    NOTE: Does NOT provide durable persistence across process restarts.
+    """
 
     def __init__(self) -> None:
-        self._store: Dict[str, OptimizationResult] = {}
+        self._store: Dict[str, StoredSeatingPlan] = {}
 
-    def save_plan(self, plan_id: str, result: OptimizationResult) -> None:
-        self._store[plan_id] = result
+    def save_plan(self, plan: StoredSeatingPlan) -> None:
+        self._store[plan.plan_id] = plan.model_copy(deep=True)
 
-    def get_plan(self, plan_id: str) -> Optional[OptimizationResult]:
-        return self._store.get(plan_id)
+    def get_plan(self, plan_id: str) -> Optional[StoredSeatingPlan]:
+        found = self._store.get(plan_id)
+        return found.model_copy(deep=True) if found is not None else None
+
+    def clear(self) -> None:
+        self._store.clear()
+
+
+_DEFAULT_STORE = InMemoryPlanStore()
+
+
+def get_plan_store() -> SeatingPlanStore:
+    """Return the active SeatingPlanStore singleton."""
+    return _DEFAULT_STORE

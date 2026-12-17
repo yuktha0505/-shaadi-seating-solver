@@ -9,7 +9,10 @@ from app.models.domain import (
     Guest,
     OptimizationResult,
     PlanValidationReport,
+    ReoptimizationResult,
+    RsvpChangeRequest,
     SeatingAssignment,
+    StoredSeatingPlan,
     Venue,
 )
 
@@ -78,3 +81,43 @@ class SeatingValidateResponse(BaseModel):
 
     venue_id: str
     validation_report: PlanValidationReport
+
+
+class CreatePlanRequest(BaseModel):
+    """Request payload to create and persist an initial versioned seating plan."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    plan_id: Optional[str] = None
+    venue: Venue
+    guests: List[Guest] = Field(..., min_length=1)
+    time_limit_seconds: Optional[float] = Field(default=None, gt=0.01, le=60.0)
+    num_workers: Optional[int] = Field(default=None, ge=1, le=16)
+
+
+class RsvpStageResponse(BaseModel):
+    """Response after validating and staging RSVP changes onto a stored plan."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    plan_id: str
+    current_version: int
+    staged_changes: RsvpChangeRequest
+    projected_active_guests: int
+    added_count: int
+    cancelled_count: int
+    updated_count: int
+
+
+class ReoptimizePlanRequest(BaseModel):
+    """
+    Request to reoptimize a stored plan with minimal perturbation.
+    If rsvp_changes is omitted, consumes previously staged pending_rsvp_changes.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    rsvp_changes: Optional[RsvpChangeRequest] = None
+    minimize_movement: bool = True
+    time_limit_seconds: Optional[float] = Field(default=None, gt=0.01, le=60.0)
+    num_workers: Optional[int] = Field(default=None, ge=1, le=16)

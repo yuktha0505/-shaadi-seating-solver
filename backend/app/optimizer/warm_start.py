@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from typing import Dict, List, Set, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 from app.core.weights import DEFAULT_WEIGHTS, ObjectiveWeights
 from app.models.domain import Guest, Table, Venue, ZoneType
@@ -16,12 +16,14 @@ def build_warm_start_hints(
     table_map: Dict[str, Table],
     incompat_pairs: List[Tuple[str, str]],
     weights: ObjectiveWeights = DEFAULT_WEIGHTS,
+    preferred_existing_assignments: Optional[Dict[str, str]] = None,
 ) -> Dict[str, str]:
     """
     Build a fast greedy seating hint dictionary (guest_id -> table_id).
 
-    Hints accelerate CP-SAT convergence on tight venues; the solver and
-    independent validator still verify every hard constraint independently.
+    When preferred_existing_assignments is provided, existing guests are hinted at
+    their prior tables first (whenever valid under hard constraints), and only
+    newly added or displaced guests are placed greedily into remaining space.
     """
     occ: Dict[str, int] = {t.table_id: 0 for t in venue.tables}
     wc_occ: Dict[str, int] = {t.table_id: 0 for t in venue.tables}
@@ -44,6 +46,30 @@ def build_warm_start_hints(
             if g.wheelchair_required:
                 wc_occ[pin] += 1
             at_table[pin].add(g.guest_id)
+
+    # 1b. Seed valid previous assignments for non-pinned existing guests
+    if preferred_existing_assignments:
+        for g in guests:
+            if g.guest_id in hints:
+                continue
+            prev_tid = preferred_existing_assignments.get(g.guest_id)
+            if prev_tid is None or prev_tid not in table_map:
+                continue
+            tbl = table_map[prev_tid]
+            if occ[prev_tid] >= tbl.capacity:
+                continue
+            if g.wheelchair_required and (
+                not tbl.wheelchair_accessible
+                or wc_occ[prev_tid] >= tbl.effective_max_wheelchairs(default_wc)
+            ):
+                continue
+            if any(other in incompat_adj[g.guest_id] for other in at_table[prev_tid]):
+                continue
+            hints[g.guest_id] = prev_tid
+            occ[prev_tid] += 1
+            if g.wheelchair_required:
+                wc_occ[prev_tid] += 1
+            at_table[prev_tid].add(g.guest_id)
 
     # 2. Group remaining guests by family pod (tightest constraints first)
     pods: Dict[str, List[Guest]] = defaultdict(list)

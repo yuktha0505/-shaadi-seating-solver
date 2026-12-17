@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from enum import Enum
 from typing import Dict, List, Optional, Set, Tuple
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -280,6 +281,278 @@ class OptimizationResult(BaseModel):
     validation_report: Optional[PlanValidationReport] = None
     preference_violations: List[PreferenceViolation] = Field(default_factory=list)
     diagnostics: List[str] = Field(default_factory=list)
+
+
+class GuestPreferenceUpdate(BaseModel):
+    """Partial update to an existing guest's requirements or seating preferences."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    guest_id: str
+    name: Optional[str] = None
+    elderly: Optional[bool] = None
+    wheelchair_required: Optional[bool] = None
+    family_group_id: Optional[str] = None
+    incompatible_guest_ids: Optional[List[str]] = None
+    vip: Optional[bool] = None
+    preferences: Optional[SeatingPreference] = None
+
+    @field_validator("guest_id")
+    @classmethod
+    def validate_guest_id(cls, v: str) -> str:
+        return _require_non_empty(v, "guest_id")
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        return _require_non_empty(v, "name")
+
+    @field_validator("family_group_id")
+    @classmethod
+    def validate_family_group_id(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        return _require_non_empty(v, "family_group_id")
+
+    @field_validator("incompatible_guest_ids")
+    @classmethod
+    def validate_incompat_ids(cls, v: Optional[List[str]]) -> Optional[List[str]]:
+        if v is None:
+            return None
+        seen: Set[str] = set()
+        deduped: List[str] = []
+        for item in v:
+            cleaned = _require_non_empty(item, "incompatible_guest_id")
+            if cleaned not in seen:
+                seen.add(cleaned)
+                deduped.append(cleaned)
+        return deduped
+
+    @model_validator(mode="after")
+    def reject_self_incompatibility(self) -> "GuestPreferenceUpdate":
+        if (
+            self.incompatible_guest_ids is not None
+            and self.guest_id in self.incompatible_guest_ids
+        ):
+            raise ValueError(
+                f"Guest '{self.guest_id}' cannot list themselves as incompatible."
+            )
+        return self
+
+
+class RsvpChangeRequest(BaseModel):
+    """Batch of RSVP additions, cancellations, and preference updates."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    add_guests: List[Guest] = Field(default_factory=list)
+    cancel_guest_ids: List[str] = Field(default_factory=list)
+    update_guests: List[GuestPreferenceUpdate] = Field(default_factory=list)
+
+    @field_validator("cancel_guest_ids")
+    @classmethod
+    def validate_cancel_ids(cls, v: List[str]) -> List[str]:
+        seen: Set[str] = set()
+        cleaned_list: List[str] = []
+        for item in v:
+            cleaned = _require_non_empty(item, "cancel_guest_id")
+            if cleaned in seen:
+                raise ValueError(f"Duplicate guest_id '{cleaned}' in cancel_guest_ids.")
+            seen.add(cleaned)
+            cleaned_list.append(cleaned)
+        return cleaned_list
+
+    @model_validator(mode="after")
+    def validate_internal_consistency(self) -> "RsvpChangeRequest":
+        add_ids: Set[str] = set()
+        for g in self.add_guests:
+            if g.guest_id in add_ids:
+                raise ValueError(f"Duplicate guest_id '{g.guest_id}' in add_guests.")
+            add_ids.add(g.guest_id)
+
+        update_ids: Set[str] = set()
+        for u in self.update_guests:
+            if u.guest_id in update_ids:
+                raise ValueError(f"Duplicate guest_id '{u.guest_id}' in update_guests.")
+            update_ids.add(u.guest_id)
+
+        cancel_ids = set(self.cancel_guest_ids)
+
+        overlap_add_cancel = sorted(add_ids & cancel_ids)
+        if overlap_add_cancel:
+            raise ValueError(
+                f"Guest(s) cannot be both added and cancelled in one request: {overlap_add_cancel}"
+            )
+        overlap_add_update = sorted(add_ids & update_ids)
+        if overlap_add_update:
+            raise ValueError(
+                f"Guest(s) cannot be both added and updated in one request: {overlap_add_update}"
+            )
+        overlap_cancel_update = sorted(cancel_ids & update_ids)
+        if overlap_cancel_update:
+            raise ValueError(
+                f"Guest(s) cannot be both cancelled and updated in one request: {overlap_cancel_update}"
+            )
+        return self
+
+    def is_empty(self) -> bool:
+        return not (self.add_guests or self.cancel_guest_ids or self.update_guests)
+
+
+class GuestMovementRecord(BaseModel):
+    """Per-guest movement and status delta between plan versions."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    guest_id: str
+    guest_name: str
+    previous_table_id: Optional[str] = None
+    new_table_id: Optional[str] = None
+    is_newly_added: bool = False
+    is_cancelled: bool = False
+    moved: bool = False
+    reason: str
+
+
+class MovementReport(BaseModel):
+    """Structured summary of guest and table perturbations after reoptimization."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    active_guests_before: int
+    active_guests_after: int
+    added_count: int
+    cancelled_count: int
+    updated_count: int
+    existing_guests_moved: int
+    tables_affected_count: int
+    affected_table_ids: List[str] = Field(default_factory=list)
+    guest_movements: List[GuestMovementRecord] = Field(default_factory=list)
+
+
+class StoredSeatingPlan(BaseModel):
+    """Versioned seating plan persisted in the plan store."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    plan_id: str
+    version: int = Field(..., ge=1)
+    venue: Venue
+    active_guests: List[Guest]
+    assignments: List[SeatingAssignment]
+    table_summaries: List[TableSummary] = Field(default_factory=list)
+    validation_report: PlanValidationReport
+    pending_rsvp_changes: Optional[RsvpChangeRequest] = None
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+
+class ReoptimizationResult(BaseModel):
+    """Response returned by minimal-perturbation RSVP reoptimization."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    plan_id: str
+    previous_version: int
+    new_version: int
+    solver_status: str
+    validation_status: ValidationStatus
+    objective_value: Optional[float] = None
+    solve_duration_ms: float
+    plan: Optional[StoredSeatingPlan] = None
+    movement_report: Optional[MovementReport] = None
+    validation_report: Optional[PlanValidationReport] = None
+    preference_violations: List[PreferenceViolation] = Field(default_factory=list)
+    diagnostics: List[str] = Field(default_factory=list)
+    previous_plan_preserved: bool = True
+
+
+def apply_rsvp_changes(
+    venue: Venue,
+    current_guests: List[Guest],
+    changes: RsvpChangeRequest,
+) -> Tuple[List[Guest], Set[str], Set[str], Set[str]]:
+    """
+    Validate and apply RSVP additions, cancellations, and preference updates
+    without mutating current_guests in place.
+
+    Returns (updated_guest_list, added_ids, cancelled_ids, updated_ids).
+    """
+    current_map: Dict[str, Guest] = {g.guest_id: g.model_copy(deep=True) for g in current_guests}
+
+    for cid in changes.cancel_guest_ids:
+        if cid not in current_map:
+            raise ValueError(f"Cannot cancel nonexistent guest '{cid}'.")
+
+    for upd in changes.update_guests:
+        if upd.guest_id not in current_map:
+            raise ValueError(f"Cannot update nonexistent guest '{upd.guest_id}'.")
+
+    for new_g in changes.add_guests:
+        if new_g.guest_id in current_map:
+            raise ValueError(
+                f"Cannot add guest '{new_g.guest_id}': guest_id already exists in active plan."
+            )
+
+    cancelled_ids = set(changes.cancel_guest_ids)
+    for cid in cancelled_ids:
+        del current_map[cid]
+
+    updated_ids: Set[str] = set()
+    for upd in changes.update_guests:
+        existing = current_map[upd.guest_id]
+        patch_data: Dict[str, object] = {}
+        fields_set = upd.model_fields_set
+        if "name" in fields_set and upd.name is not None:
+            patch_data["name"] = upd.name
+        if "elderly" in fields_set:
+            if upd.elderly is None:
+                raise ValueError(f"Guest '{upd.guest_id}' elderly flag cannot be null.")
+            patch_data["elderly"] = upd.elderly
+        if "wheelchair_required" in fields_set:
+            if upd.wheelchair_required is None:
+                raise ValueError(f"Guest '{upd.guest_id}' wheelchair_required flag cannot be null.")
+            patch_data["wheelchair_required"] = upd.wheelchair_required
+        if "family_group_id" in fields_set:
+            patch_data["family_group_id"] = upd.family_group_id
+        if "incompatible_guest_ids" in fields_set:
+            if upd.incompatible_guest_ids is None:
+                raise ValueError(f"Guest '{upd.guest_id}' incompatible_guest_ids cannot be null.")
+            patch_data["incompatible_guest_ids"] = list(upd.incompatible_guest_ids)
+        if "vip" in fields_set:
+            if upd.vip is None:
+                raise ValueError(f"Guest '{upd.guest_id}' vip flag cannot be null.")
+            patch_data["vip"] = upd.vip
+        if "preferences" in fields_set:
+            if upd.preferences is None:
+                raise ValueError(f"Guest '{upd.guest_id}' preferences cannot be null.")
+            patch_data["preferences"] = upd.preferences
+
+        current_map[upd.guest_id] = existing.model_copy(update=patch_data)
+        updated_ids.add(upd.guest_id)
+
+    added_ids: Set[str] = set()
+    for new_g in changes.add_guests:
+        current_map[new_g.guest_id] = new_g.model_copy(deep=True)
+        added_ids.add(new_g.guest_id)
+
+    if not current_map:
+        raise ValueError("Resulting active guest list cannot be empty after RSVP cancellations.")
+
+    # Clean references to cancelled guests if any remaining guest previously listed them as incompatible,
+    # OR keep strict check? Wait: if G03 was incompatible with cancelled G15, G15 is no longer active—
+    # cleaning cancelled IDs from other guests' incompatible_guest_ids prevents false dangling-ID errors
+    # on valid cancellations while still rejecting references to never-existent IDs!
+    for gid, guest in current_map.items():
+        if any(ic in cancelled_ids for ic in guest.incompatible_guest_ids):
+            filtered = [ic for ic in guest.incompatible_guest_ids if ic not in cancelled_ids]
+            current_map[gid] = guest.model_copy(update={"incompatible_guest_ids": filtered})
+
+    next_guests = list(current_map.values())
+    validate_cross_references(venue, next_guests)
+    return next_guests, added_ids, cancelled_ids, updated_ids
 
 
 def validate_cross_references(

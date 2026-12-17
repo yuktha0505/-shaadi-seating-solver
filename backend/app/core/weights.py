@@ -11,6 +11,10 @@ class ObjectiveWeights:
     All constraints weighted here are SOFT preferences; hard constraints
     (capacity, wheelchair accessibility, incompatibilities, pinned tables)
     are enforced unconditionally and never traded off in the objective.
+
+    Movement weights are used in Stage 1 of the two-stage lexicographic
+    minimal-perturbation solver (minimize weighted existing-guest churn first,
+    then maximize winter comfort and family cohesion within that movement bound).
     """
 
     elderly_warm_sheltered_bonus: int = 25
@@ -21,6 +25,12 @@ class ObjectiveWeights:
     quiet_zone_bonus: int = 6
     family_cohesion_bonus: int = 20
     family_pair_bonus: int = 3
+
+    # Minimal-perturbation tiered churn weights (Stage 1 lexicographic minimization)
+    move_weight_vip: int = 30
+    move_weight_elderly: int = 15
+    move_weight_standard: int = 10
+    move_weight_updated_guest: int = 1
 
 
 DEFAULT_WEIGHTS = ObjectiveWeights()

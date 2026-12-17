@@ -13,6 +13,7 @@ from typing import Dict, List, Set, Tuple
 from app.models.domain import (
     Guest,
     HardViolation,
+    MovementReport,
     PlanValidationReport,
     PreferenceViolation,
     SeatingAssignment,
@@ -329,4 +330,89 @@ def build_seating_plan_from_map(
         venue_id=venue.venue_id,
         assignments=assignments,
         table_summaries=summaries,
+    )
+
+
+def validate_reoptimization_invariants(
+    venue: Venue,
+    previous_guests: List[Guest],
+    new_guests: List[Guest],
+    previous_assignments: Dict[str, str],
+    new_assignments: Dict[str, str],
+    added_ids: Set[str],
+    cancelled_ids: Set[str],
+    movement_report: MovementReport,
+    weights: ObjectiveWeights = DEFAULT_WEIGHTS,
+) -> PlanValidationReport:
+    """
+    Independently validate all hard seating constraints PLUS RSVP reoptimization invariants:
+      - No cancelled guest remains in new_assignments.
+      - Every newly added guest is assigned.
+      - Every active guest has exactly one valid table assignment.
+      - MovementReport existing_guests_moved matches actual assignment deltas.
+    """
+    report = validate_seating_plan(venue, new_guests, new_assignments, weights=weights)
+    extra_hard: List[HardViolation] = list(report.hard_violations)
+
+    still_assigned_cancelled = sorted(cid for cid in cancelled_ids if cid in new_assignments)
+    if still_assigned_cancelled:
+        extra_hard.append(
+            HardViolation(
+                code="CANCELLED_GUEST_STILL_ASSIGNED",
+                message=f"Cancelled guest(s) still present in new plan: {still_assigned_cancelled}.",
+                guest_ids=still_assigned_cancelled,
+            )
+        )
+
+    missing_added = sorted(aid for aid in added_ids if aid not in new_assignments)
+    if missing_added:
+        extra_hard.append(
+            HardViolation(
+                code="NEW_GUEST_UNASSIGNED",
+                message=f"Newly added guest(s) missing from new plan: {missing_added}.",
+                guest_ids=missing_added,
+            )
+        )
+
+    expected_moved = sum(
+        1
+        for g in new_guests
+        if g.guest_id not in added_ids
+        and g.guest_id in previous_assignments
+        and g.guest_id in new_assignments
+        and previous_assignments[g.guest_id] != new_assignments[g.guest_id]
+    )
+    if movement_report.existing_guests_moved != expected_moved:
+        extra_hard.append(
+            HardViolation(
+                code="MOVEMENT_COUNT_MISMATCH",
+                message=(
+                    f"MovementReport reported {movement_report.existing_guests_moved} moved, "
+                    f"actual is {expected_moved}."
+                ),
+            )
+        )
+
+    if movement_report.active_guests_before != len(previous_guests) or movement_report.active_guests_after != len(
+        new_guests
+    ):
+        extra_hard.append(
+            HardViolation(
+                code="ACTIVE_GUEST_COUNT_MISMATCH",
+                message="MovementReport active guest counts do not match before/after guest lists.",
+            )
+        )
+
+    if len(extra_hard) == report.hard_violation_count:
+        return report
+
+    return PlanValidationReport(
+        status=ValidationStatus.INVALID_HARD_CONSTRAINTS,
+        is_hard_valid=False,
+        hard_violation_count=len(extra_hard),
+        soft_violation_count=report.soft_violation_count,
+        hard_violations=extra_hard,
+        preference_violations=report.preference_violations,
+        total_guests_checked=report.total_guests_checked,
+        total_tables_used=report.total_tables_used,
     )
