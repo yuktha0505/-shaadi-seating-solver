@@ -1,0 +1,434 @@
+{
+  "venue": {
+    "venue_id": "jaipur-winter-sangeet-2026",
+    "name": "Rajputana Lawn Heated Shamiyana — Sangeet Dinner",
+    "default_max_wheelchairs_per_accessible_table": 2,
+    "notes": "December evening outdoor heated shamiyana (7C outside). Tables T1-T3 are near propane patio heaters and stage; T6 sits near the North entrance flap.",
+    "tables": [
+      {
+        "table_id": "T1",
+        "label": "Stage VIP Warm 1",
+        "capacity": 8,
+        "zone": "vip_stage",
+        "wheelchair_accessible": true,
+        "max_wheelchairs": 2,
+        "has_heating_shelter": true,
+        "draught_exposed": false
+      },
+      {
+        "table_id": "T2",
+        "label": "Heater Canopy 2",
+        "capacity": 10,
+        "zone": "warm_heated",
+        "wheelchair_accessible": true,
+        "max_wheelchairs": 2,
+        "has_heating_shelter": true,
+        "draught_exposed": false
+      },
+      {
+        "table_id": "T3",
+        "label": "Heater Canopy 3",
+        "capacity": 10,
+        "zone": "warm_heated",
+        "wheelchair_accessible": false,
+        "has_heating_shelter": true,
+        "draught_exposed": false
+      },
+      {
+        "table_id": "T4",
+        "label": "Central Shamiyana 4",
+        "capacity": 10,
+        "zone": "sheltered_neutral",
+        "wheelchair_accessible": true,
+        "max_wheelchairs": 2,
+        "has_heating_shelter": false,
+        "draught_exposed": false
+      },
+      {
+        "table_id": "T5",
+        "label": "Central Shamiyana 5",
+        "capacity": 10,
+        "zone": "sheltered_neutral",
+        "wheelchair_accessible": false,
+        "has_heating_shelter": false,
+        "draught_exposed": false
+      },
+      {
+        "table_id": "T6",
+        "label": "North Entrance Flap 6",
+        "capacity": 8,
+        "zone": "cold_draught",
+        "wheelchair_accessible": false,
+        "has_heating_shelter": false,
+        "draught_exposed": true
+      }
+    ]
+  },
+  "guests": [
+    {
+      "guest_id": "G01",
+      "name": "Dada Harish Sharma",
+      "elderly": true,
+      "wheelchair_required": true,
+      "family_group_id": "FAM_SHARMA",
+      "vip": true,
+      "preferences": { "prefer_warm_seating": true, "prefer_with_family": true }
+    },
+    {
+      "guest_id": "G02",
+      "name": "Dadi Kamla Sharma",
+      "elderly": true,
+      "wheelchair_required": false,
+      "family_group_id": "FAM_SHARMA",
+      "vip": true,
+      "preferences": { "prefer_warm_seating": true, "prefer_with_family": true }
+    },
+    {
+      "guest_id": "G03",
+      "name": "Rajesh Sharma",
+      "elderly": false,
+      "wheelchair_required": false,
+      "family_group_id": "FAM_SHARMA",
+      "vip": true,
+      "incompatible_guest_ids": ["G15"]
+    },
+    {
+      "guest_id": "G04",
+      "name": "Sunita Sharma",
+      "elderly": false,
+      "wheelchair_required": false,
+      "family_group_id": "FAM_SHARMA"
+    },
+    {
+      "guest_id": "G05",
+      "name": "Aarav Sharma",
+      "elderly": false,
+      "wheelchair_required": false,
+      "family_group_id": "FAM_SHARMA"
+    },
+    {
+      "guest_id": "G06",
+      "name": "Ananya Sharma",
+      "elderly": false,
+      "wheelchair_required": false,
+      "family_group_id": "FAM_SHARMA"
+    },
+    {
+      "guest_id": "G07",
+      "name": "Nana Mohan Kapoor",
+      "elderly": true,
+      "wheelchair_required": true,
+      "family_group_id": "FAM_KAPOOR",
+      "vip": true,
+      "preferences": { "prefer_warm_seating": true }
+    },
+    {
+      "guest_id": "G08",
+      "name": "Nani Savitri Kapoor",
+      "elderly": true,
+      "wheelchair_required": false,
+      "family_group_id": "FAM_KAPOOR",
+      "vip": true,
+      "preferences": { "prefer_warm_seating": true }
+    },
+    {
+      "guest_id": "G09",
+      "name": "Vikram Kapoor",
+      "elderly": false,
+      "wheelchair_required": false,
+      "family_group_id": "FAM_KAPOOR",
+      "incompatible_guest_ids": ["G21"]
+    },
+    {
+      "guest_id": "G10",
+      "name": "Meera Kapoor",
+      "elderly": false,
+      "wheelchair_required": false,
+      "family_group_id": "FAM_KAPOOR"
+    },
+    {
+      "guest_id": "G11",
+      "name": "Kabir Kapoor",
+      "elderly": false,
+      "wheelchair_required": false,
+      "family_group_id": "FAM_KAPOOR"
+    },
+    {
+      "guest_id": "G12",
+      "name": "Riya Kapoor",
+      "elderly": false,
+      "wheelchair_required": false,
+      "family_group_id": "FAM_KAPOOR"
+    },
+    {
+      "guest_id": "G13",
+      "name": "Bua Pushpa Verma",
+      "elderly": true,
+      "wheelchair_required": false,
+      "family_group_id": "FAM_VERMA",
+      "preferences": { "prefer_warm_seating": true, "prefer_quiet_zone": true }
+    },
+    {
+      "guest_id": "G14",
+      "name": "Fufaji Ramesh Verma",
+      "elderly": true,
+      "wheelchair_required": true,
+      "family_group_id": "FAM_VERMA",
+      "preferences": { "prefer_warm_seating": true }
+    },
+    {
+      "guest_id": "G15",
+      "name": "Chacha Suresh Verma",
+      "elderly": false,
+      "wheelchair_required": false,
+      "family_group_id": "FAM_VERMA",
+      "incompatible_guest_ids": ["G03"]
+    },
+    {
+      "guest_id": "G16",
+      "name": "Chachi Rekha Verma",
+      "elderly": false,
+      "wheelchair_required": false,
+      "family_group_id": "FAM_VERMA"
+    },
+    {
+      "guest_id": "G17",
+      "name": "Nikhil Verma",
+      "elderly": false,
+      "wheelchair_required": false,
+      "family_group_id": "FAM_VERMA"
+    },
+    {
+      "guest_id": "G18",
+      "name": "Priya Verma",
+      "elderly": false,
+      "wheelchair_required": false,
+      "family_group_id": "FAM_VERMA"
+    },
+    {
+      "guest_id": "G19",
+      "name": "Dadi Shanta Mehta",
+      "elderly": true,
+      "wheelchair_required": false,
+      "family_group_id": "FAM_MEHTA",
+      "preferences": { "prefer_warm_seating": true }
+    },
+    {
+      "guest_id": "G20",
+      "name": "Arvind Mehta",
+      "elderly": true,
+      "wheelchair_required": false,
+      "family_group_id": "FAM_MEHTA"
+    },
+    {
+      "guest_id": "G21",
+      "name": "Sanjay Mehta",
+      "elderly": false,
+      "wheelchair_required": false,
+      "family_group_id": "FAM_MEHTA",
+      "incompatible_guest_ids": ["G09"]
+    },
+    {
+      "guest_id": "G22",
+      "name": "Kavita Mehta",
+      "elderly": false,
+      "wheelchair_required": false,
+      "family_group_id": "FAM_MEHTA"
+    },
+    {
+      "guest_id": "G23",
+      "name": "Rohan Mehta",
+      "elderly": false,
+      "wheelchair_required": false,
+      "family_group_id": "FAM_MEHTA"
+    },
+    {
+      "guest_id": "G24",
+      "name": "Neha Mehta",
+      "elderly": false,
+      "wheelchair_required": false,
+      "family_group_id": "FAM_MEHTA"
+    },
+    {
+      "guest_id": "G25",
+      "name": "Dr. Subramanian Iyer",
+      "elderly": true,
+      "wheelchair_required": true,
+      "family_group_id": "FAM_IYER",
+      "vip": true,
+      "preferences": { "prefer_warm_seating": true }
+    },
+    {
+      "guest_id": "G26",
+      "name": "Lakshmi Iyer",
+      "elderly": true,
+      "wheelchair_required": false,
+      "family_group_id": "FAM_IYER",
+      "vip": true
+    },
+    {
+      "guest_id": "G27",
+      "name": "Karthik Iyer",
+      "elderly": false,
+      "wheelchair_required": false,
+      "family_group_id": "FAM_IYER"
+    },
+    {
+      "guest_id": "G28",
+      "name": "Divya Iyer",
+      "elderly": false,
+      "wheelchair_required": false,
+      "family_group_id": "FAM_IYER"
+    },
+    {
+      "guest_id": "G29",
+      "name": "Arjun Malhotra",
+      "elderly": false,
+      "wheelchair_required": false,
+      "family_group_id": "FRIENDS_COLLEGE",
+      "incompatible_guest_ids": ["G35"]
+    },
+    {
+      "guest_id": "G30",
+      "name": "Siddharth Nair",
+      "elderly": false,
+      "wheelchair_required": false,
+      "family_group_id": "FRIENDS_COLLEGE"
+    },
+    {
+      "guest_id": "G31",
+      "name": "Tanvi Joshi",
+      "elderly": false,
+      "wheelchair_required": false,
+      "family_group_id": "FRIENDS_COLLEGE"
+    },
+    {
+      "guest_id": "G32",
+      "name": "Devansh Kulkarni",
+      "elderly": false,
+      "wheelchair_required": false,
+      "family_group_id": "FRIENDS_COLLEGE"
+    },
+    {
+      "guest_id": "G33",
+      "name": "Ishita Bose",
+      "elderly": false,
+      "wheelchair_required": false,
+      "family_group_id": "FRIENDS_COLLEGE"
+    },
+    {
+      "guest_id": "G34",
+      "name": "Pranav Bansal",
+      "elderly": false,
+      "wheelchair_required": false,
+      "family_group_id": "FRIENDS_COLLEGE"
+    },
+    {
+      "guest_id": "G35",
+      "name": "Karan Khanna",
+      "elderly": false,
+      "wheelchair_required": false,
+      "family_group_id": "FRIENDS_WORK",
+      "incompatible_guest_ids": ["G29"]
+    },
+    {
+      "guest_id": "G36",
+      "name": "Aditi Rao",
+      "elderly": false,
+      "wheelchair_required": false,
+      "family_group_id": "FRIENDS_WORK"
+    },
+    {
+      "guest_id": "G37",
+      "name": "Varun Menon",
+      "elderly": false,
+      "wheelchair_required": false,
+      "family_group_id": "FRIENDS_WORK"
+    },
+    {
+      "guest_id": "G38",
+      "name": "Shreya Gupta",
+      "elderly": false,
+      "wheelchair_required": false,
+      "family_group_id": "FRIENDS_WORK"
+    },
+    {
+      "guest_id": "G39",
+      "name": "Manish Tiwari",
+      "elderly": false,
+      "wheelchair_required": false,
+      "family_group_id": "FRIENDS_WORK"
+    },
+    {
+      "guest_id": "G40",
+      "name": "Pooja Saxena",
+      "elderly": false,
+      "wheelchair_required": false,
+      "family_group_id": "FRIENDS_WORK"
+    },
+    {
+      "guest_id": "G41",
+      "name": "Col. Pratap Singh",
+      "elderly": true,
+      "wheelchair_required": false,
+      "family_group_id": "VIP_ELDER_FRIENDS",
+      "vip": true,
+      "preferences": { "prefer_warm_seating": true, "preferred_zones": ["vip_stage", "warm_heated"] }
+    },
+    {
+      "guest_id": "G42",
+      "name": "Mrs. Geeta Singh",
+      "elderly": true,
+      "wheelchair_required": false,
+      "family_group_id": "VIP_ELDER_FRIENDS",
+      "vip": true,
+      "preferences": { "prefer_warm_seating": true, "preferred_zones": ["vip_stage", "warm_heated"] }
+    },
+    {
+      "guest_id": "G43",
+      "name": "Harshvardhan Sethi",
+      "elderly": false,
+      "wheelchair_required": false,
+      "family_group_id": "VIP_ELDER_FRIENDS",
+      "vip": true
+    },
+    {
+      "guest_id": "G44",
+      "name": "Nandini Sethi",
+      "elderly": false,
+      "wheelchair_required": false,
+      "family_group_id": "VIP_ELDER_FRIENDS",
+      "vip": true
+    },
+    {
+      "guest_id": "G45",
+      "name": "Yashwant Chauhan",
+      "elderly": false,
+      "wheelchair_required": false,
+      "family_group_id": "YOUTH_COUSINS"
+    },
+    {
+      "guest_id": "G46",
+      "name": "Simran Chauhan",
+      "elderly": false,
+      "wheelchair_required": false,
+      "family_group_id": "YOUTH_COUSINS"
+    },
+    {
+      "guest_id": "G47",
+      "name": "Tushar Deshmukh",
+      "elderly": false,
+      "wheelchair_required": false,
+      "family_group_id": "YOUTH_COUSINS"
+    },
+    {
+      "guest_id": "G48",
+      "name": "Aarti Deshmukh",
+      "elderly": false,
+      "wheelchair_required": false,
+      "family_group_id": "YOUTH_COUSINS"
+    }
+  ],
+  "time_limit_seconds": 5.0,
+  "num_workers": 4
+}
