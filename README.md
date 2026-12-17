@@ -15,6 +15,7 @@ A winter-aware seating optimization, minimal-perturbation RSVP reoptimization, a
 ## REST Endpoints
 
 - `GET /health`
+- `GET /api/v1/demo/sample-event` — Load sample Jaipur winter sangeet venue & guest dataset
 - `POST /api/v1/venues/validate`
 - `POST /api/v1/seating/optimize`
 - `POST /api/v1/seating/validate`
@@ -59,4 +60,35 @@ pytest -v
 ```powershell
 $env:PYTHONPATH="."
 .\.venv\Scripts\python.exe benchmarks\rsvp_delta_benchmark.py
+```
+
+## Frontend Setup & Execution (Phase 4)
+
+The responsive React + TypeScript + Vite organizer dashboard lives in `frontend/` and connects directly to the FastAPI backend via `VITE_API_BASE_URL` (no optimizer logic is duplicated in JavaScript, and no AWS credentials are stored in the frontend).
+
+### Pages Implemented
+
+1. **Organizer Dashboard:** Event/venue overview, active guest & accessibility capacity metrics, pending RSVP alerts, sample demo loader, and plan restoration via `plan_id`.
+2. **Venue & Tables:** Winter comfort zone inspection (`warm_heated`, `vip_stage`, `sheltered_neutral`, `cold_draught`), heating/draught/wheelchair slot breakdown, and live `POST /api/v1/venues/validate` checks.
+3. **Guest Management:** Searchable roster, add/edit preference modal, incompatibility selection, RSVP cancellation, and S3-backed CSV upload/import.
+4. **Interactive Seating Chart:** Illustrative zone-grouped visual layout with legend, table occupancy bars, and clickable Table Inspector with solver rationales.
+5. **Optimization Results:** Hard-constraint validity banner, solver status, solve duration, objective value, diagnostics, and soft preference trade-off explanations.
+6. **RSVP Reoptimization Demo (Flagship):** Stage `+10 / -5` or custom RSVP bursts, run minimal-perturbation CP-SAT reoptimization (`vN -> vN+1`), measure real movement reduction vs. unconstrained full reoptimization, inspect guest transitions, and view affected tables/moved guests highlighted on the chart.
+7. **Export Plan:** Generate & download CSV and JSON seating exports via backend presigned/streaming download endpoints.
+
+### Run Frontend Dev Server, Build & Tests
+
+```powershell
+cd shaadi-seating-solver\frontend
+npm install
+Copy-Item .env.example .env.local
+npm run dev
+```
+
+Run automated Vitest tests and production build:
+
+```powershell
+npm test
+npm run lint
+npm run build
 ```

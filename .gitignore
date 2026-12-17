@@ -14,6 +14,14 @@ venv/
 *.pem
 *.key
 
+# Frontend
+frontend/node_modules/
+frontend/dist/
+frontend/.env
+frontend/.env.*
+!frontend/.env.example
+.local_s3/
+
 # IDE & OS
 .vscode/
 .idea/

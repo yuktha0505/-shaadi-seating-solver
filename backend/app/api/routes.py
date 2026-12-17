@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import io
-from typing import Literal, Union
+import json
+from pathlib import Path
+from typing import Any, Dict, Literal, Union
 
 import ortools
 from fastapi import APIRouter, File, HTTPException, Query, UploadFile
@@ -66,6 +68,16 @@ def health_check() -> HealthResponse:
         ortools_version=ortools.__version__,
         storage_backend=settings.storage_backend,
     )
+
+
+@router.get("/api/v1/demo/sample-event", tags=["System"])
+def get_sample_demo_event() -> Dict[str, Any]:
+    """Return the sample Jaipur Winter Sangeet dataset for clearly labeled demo loading."""
+    sample_path = Path(__file__).resolve().parents[3] / "sample_data" / "winter_sangeet_venue.json"
+    if not sample_path.exists():
+        raise HTTPException(status_code=404, detail="Sample dataset not found.")
+    with sample_path.open("r", encoding="utf-8") as fh:
+        return json.load(fh)
 
 
 @router.post(

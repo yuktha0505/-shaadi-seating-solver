@@ -1,7 +1,7 @@
 """Environment-based application settings with zero hardcoded credentials."""
 
 from functools import lru_cache
-from typing import Optional
+from typing import List, Optional
 from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -36,6 +36,14 @@ class Settings(BaseSettings):
     aws_profile: Optional[str] = Field(default=None)
     s3_presigned_url_expiry_seconds: int = Field(default=300, ge=30, le=3600)
     max_csv_upload_bytes: int = Field(default=5 * 1024 * 1024, ge=1024, le=50 * 1024 * 1024)
+    cors_origins: List[str] = Field(
+        default_factory=lambda: [
+            "http://localhost:5173",
+            "http://127.0.0.1:5173",
+            "http://localhost:4173",
+            "http://127.0.0.1:4173",
+        ]
+    )
 
 
 @lru_cache(maxsize=1)

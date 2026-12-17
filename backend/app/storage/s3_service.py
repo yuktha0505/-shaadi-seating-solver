@@ -186,14 +186,60 @@ class S3StorageService:
             raise StorageServiceError(f"AWS SDK error downloading '{s3_key}': {exc}") from exc
 
 
+class LocalObjectStorageService(S3StorageService):
+    """
+    In-memory S3-compatible fallback used strictly when STORAGE_BACKEND=memory
+    and no real AWS_S3_BUCKET is configured, enabling full local E2E workflows.
+    """
+
+    def __init__(
+        self,
+        bucket_name: str = "local-dev-object-store",
+        presigned_expiry_seconds: int = 300,
+        max_upload_bytes: int = 5 * 1024 * 1024,
+    ) -> None:
+        self.bucket_name = bucket_name
+        self.presigned_expiry_seconds = presigned_expiry_seconds
+        self.max_upload_bytes = max_upload_bytes
+        self._objects: Dict[str, bytes] = {}
+        self._client = None
+
+    def _put_private_object(self, key: str, data: bytes, content_type: str) -> None:
+        self._objects[key] = bytes(data)
+
+    def generate_presigned_download_url(self, s3_key: str) -> str:
+        parts = s3_key.split("/")
+        if len(parts) >= 3 and parts[0] == "exports":
+            plan_seg = parts[1]
+            return f"/api/v1/seating/plans/{plan_seg}/exports/download?s3_key={s3_key}&mode=stream"
+        return f"local-object://{self.bucket_name}/{s3_key}"
+
+    def get_object_bytes(self, s3_key: str) -> bytes:
+        if s3_key not in self._objects:
+            raise S3ObjectNotFoundError(f"Object '{s3_key}' not found in local object store.")
+        return self._objects[s3_key]
+
+
 _DEFAULT_S3_SERVICE: Optional[S3StorageService] = None
 
 
 def get_s3_service() -> S3StorageService:
-    """Return cached S3StorageService instance."""
+    """Return configured S3StorageService (or LocalObjectStorageService in local memory mode)."""
     global _DEFAULT_S3_SERVICE
     if _DEFAULT_S3_SERVICE is None:
-        _DEFAULT_S3_SERVICE = S3StorageService()
+        settings = get_settings()
+        is_placeholder_bucket = settings.aws_s3_bucket in (
+            "",
+            "shaadi-seating-data-placeholder",
+            "shaadi-seating-exports",
+        )
+        if settings.storage_backend.lower() == "memory" and is_placeholder_bucket:
+            _DEFAULT_S3_SERVICE = LocalObjectStorageService(
+                presigned_expiry_seconds=settings.s3_presigned_url_expiry_seconds,
+                max_upload_bytes=settings.max_csv_upload_bytes,
+            )
+        else:
+            _DEFAULT_S3_SERVICE = S3StorageService()
     return _DEFAULT_S3_SERVICE
 
 
