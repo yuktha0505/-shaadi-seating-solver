@@ -84,3 +84,17 @@ def test_validate_seating_detects_tampered_plan_via_api(client: TestClient, samp
     assert "WHEELCHAIR_AT_INACCESSIBLE_TABLE" in codes
     assert "INCOMPATIBLE_PAIR_TOGETHER" in codes
     assert "TABLE_CAPACITY_EXCEEDED" in codes
+
+
+def test_sample_event_endpoint_and_import_traversal_guard(client: TestClient):
+    resp = client.get("/api/v1/demo/sample-event")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert len(data["venue"]["tables"]) >= 6
+    assert len(data["guests"]) == 48
+
+    bad_import = client.post(
+        "/api/v1/guests/import",
+        json={"s3_key": "uploads/guests/../../etc/passwd"},
+    )
+    assert bad_import.status_code == 422

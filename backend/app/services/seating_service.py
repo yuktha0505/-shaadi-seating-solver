@@ -482,7 +482,7 @@ def import_and_validate_guests(
         raise ValueError("Provide exactly one of 's3_key' or 'csv_content'.")
 
     if req.s3_key is not None:
-        if not req.s3_key.startswith("uploads/guests/"):
+        if not req.s3_key.startswith("uploads/guests/") or ".." in req.s3_key:
             raise ValueError("Invalid s3_key prefix; expected 'uploads/guests/...'.")
         svc = s3_service or get_s3_service()
         raw_bytes = svc.get_object_bytes(req.s3_key)

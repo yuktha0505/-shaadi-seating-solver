@@ -73,8 +73,12 @@ def health_check() -> HealthResponse:
 @router.get("/api/v1/demo/sample-event", tags=["System"])
 def get_sample_demo_event() -> Dict[str, Any]:
     """Return the sample Jaipur Winter Sangeet dataset for clearly labeled demo loading."""
-    sample_path = Path(__file__).resolve().parents[3] / "sample_data" / "winter_sangeet_venue.json"
-    if not sample_path.exists():
+    candidates = [
+        Path(__file__).resolve().parents[3] / "sample_data" / "winter_sangeet_venue.json",
+        Path(__file__).resolve().parents[1] / "data" / "winter_sangeet_venue.json",
+    ]
+    sample_path = next((p for p in candidates if p.exists()), None)
+    if sample_path is None:
         raise HTTPException(status_code=404, detail="Sample dataset not found.")
     with sample_path.open("r", encoding="utf-8") as fh:
         return json.load(fh)
@@ -197,7 +201,22 @@ def reoptimize_plan(plan_id: str, payload: ReoptimizePlanRequest) -> Reoptimizat
 )
 async def upload_guests_csv(file: UploadFile = File(...)) -> GuestCsvUploadResponse:
     """Validate and upload a guest CSV file to private S3 storage."""
-    data = await file.read()
+    settings = get_settings()
+    max_bytes = settings.max_csv_upload_bytes
+    chunks = []
+    total_read = 0
+    while True:
+        chunk = await file.read(65536)
+        if not chunk:
+            break
+        total_read += len(chunk)
+        if total_read > max_bytes:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Uploaded CSV exceeds max allowed size ({max_bytes} bytes).",
+            )
+        chunks.append(chunk)
+    data = b"".join(chunks)
     try:
         return upload_guest_csv_file(
             filename=file.filename,

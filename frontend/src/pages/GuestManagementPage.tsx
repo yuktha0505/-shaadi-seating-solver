@@ -107,7 +107,34 @@ export function GuestManagementPage() {
   )
 
   const displayGuests = useMemo(() => {
-    const combined = [...guests, ...(plan?.pending_rsvp_changes?.add_guests ?? [])]
+    const stagedUpdates = new Map(
+      (plan?.pending_rsvp_changes?.update_guests ?? []).map((u) => [
+        u.guest_id,
+        u,
+      ]),
+    )
+    const activeWithStagedEdits = guests.map((g) => {
+      const upd = stagedUpdates.get(g.guest_id)
+      if (!upd) return g
+      return {
+        ...g,
+        name: upd.name ?? g.name,
+        elderly: upd.elderly ?? g.elderly,
+        wheelchair_required: upd.wheelchair_required ?? g.wheelchair_required,
+        family_group_id:
+          upd.family_group_id !== undefined
+            ? upd.family_group_id
+            : g.family_group_id,
+        incompatible_guest_ids:
+          upd.incompatible_guest_ids ?? g.incompatible_guest_ids,
+        vip: upd.vip ?? g.vip,
+        preferences: upd.preferences ?? g.preferences,
+      }
+    })
+    const combined = [
+      ...activeWithStagedEdits,
+      ...(plan?.pending_rsvp_changes?.add_guests ?? []),
+    ]
     const q = search.trim().toLowerCase()
     return combined.filter((g) => {
       if (filterTag === 'elderly' && !g.elderly) return false
