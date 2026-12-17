@@ -5,5 +5,6 @@ pydantic-settings==2.16.4
 ortools==9.15.6755
 boto3==1.45.2
 python-dotenv==1.2.4
+python-multipart==0.0.36
 httpx==0.29.0
 pytest==9.2.0

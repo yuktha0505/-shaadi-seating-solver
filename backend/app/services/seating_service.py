@@ -10,6 +10,12 @@ from app.core.config import get_settings
 from app.core.weights import DEFAULT_WEIGHTS
 from app.models.api_schemas import (
     CreatePlanRequest,
+    ExportPlanRequest,
+    ExportPlanResponse,
+    GuestCsvUploadResponse,
+    GuestImportRequest,
+    GuestImportResponse,
+    PresignedDownloadResponse,
     ReoptimizePlanRequest,
     RsvpStageResponse,
     SeatingOptimizeRequest,
@@ -30,13 +36,29 @@ from app.models.domain import (
     validate_cross_references,
 )
 from app.optimizer.cpsat_solver import reoptimize_seating, run_preflight_checks, solve_seating
+from app.services.csv_guests import (
+    export_plan_to_csv,
+    export_plan_to_json,
+    parse_guests_from_csv,
+)
 from app.services.movement import build_movement_report
 from app.services.validator import (
     build_seating_plan_from_map,
     validate_reoptimization_invariants,
     validate_seating_plan,
 )
-from app.storage.base import SeatingPlanStore, get_plan_store
+from app.storage.base import (
+    OptimisticConcurrencyError,
+    SeatingPlanStore,
+    StorageServiceError,
+    get_plan_store,
+)
+from app.storage.s3_service import (
+    InvalidUploadError,
+    S3ObjectNotFoundError,
+    S3StorageService,
+    get_s3_service,
+)
 
 
 class PlanNotFoundError(LookupError):
@@ -205,7 +227,7 @@ def create_stored_plan(
     active_store = store or get_plan_store()
     plan_id = (req.plan_id.strip() if req.plan_id else "") or f"plan-{uuid4().hex[:12]}"
     if active_store.get_plan(plan_id) is not None:
-        raise ValueError(f"Plan '{plan_id}' already exists.")
+        raise OptimisticConcurrencyError(f"Plan '{plan_id}' already exists.")
 
     opt_res = optimize_seating_plan(
         SeatingOptimizeRequest(
@@ -269,7 +291,7 @@ def stage_rsvp_changes(
             "updated_at": datetime.now(timezone.utc),
         },
     )
-    active_store.save_plan(updated_snapshot)
+    active_store.save_plan(updated_snapshot, expected_version=current.version)
 
     return RsvpStageResponse(
         plan_id=plan_id,
@@ -412,7 +434,7 @@ def reoptimize_stored_plan(
         created_at=current.created_at,
         updated_at=now,
     )
-    active_store.save_plan(stored_next)
+    active_store.save_plan(stored_next, expected_version=current.version)
 
     return ReoptimizationResult(
         plan_id=plan_id,
@@ -429,3 +451,140 @@ def reoptimize_stored_plan(
         diagnostics=solver_out.diagnostics,
         previous_plan_preserved=True,
     )
+
+
+def upload_guest_csv_file(
+    filename: Optional[str],
+    content_type: Optional[str],
+    data: bytes,
+    s3_service: Optional[S3StorageService] = None,
+) -> GuestCsvUploadResponse:
+    """Validate uploaded CSV bytes, parse guest models, and persist privately to S3."""
+    svc = s3_service or get_s3_service()
+    svc.validate_csv_upload(filename, content_type, data)
+    guests, warnings = parse_guests_from_csv(data)
+    s3_key = svc.upload_guest_csv(filename=filename, content_type=content_type, data=data)
+    return GuestCsvUploadResponse(
+        s3_bucket=svc.bucket_name,
+        s3_key=s3_key,
+        row_count=len(guests),
+        guests=guests,
+        warnings=warnings,
+    )
+
+
+def import_and_validate_guests(
+    req: GuestImportRequest,
+    s3_service: Optional[S3StorageService] = None,
+) -> GuestImportResponse:
+    """Import guest CSV either from S3 (uploads/guests/...) or raw text and validate records."""
+    if bool(req.s3_key) == bool(req.csv_content):
+        raise ValueError("Provide exactly one of 's3_key' or 'csv_content'.")
+
+    if req.s3_key is not None:
+        if not req.s3_key.startswith("uploads/guests/"):
+            raise ValueError("Invalid s3_key prefix; expected 'uploads/guests/...'.")
+        svc = s3_service or get_s3_service()
+        raw_bytes = svc.get_object_bytes(req.s3_key)
+    else:
+        raw_bytes = (req.csv_content or "").encode("utf-8")
+
+    guests, warnings = parse_guests_from_csv(raw_bytes)
+    errors: List[str] = []
+
+    if req.venue is not None:
+        venue_check = compute_venue_metrics(
+            VenueValidateRequest(venue=req.venue, guests=guests)
+        )
+        warnings.extend(venue_check.warnings)
+        errors.extend(venue_check.errors)
+
+    return GuestImportResponse(
+        valid=len(errors) == 0,
+        guest_count=len(guests),
+        guests=guests,
+        warnings=warnings,
+        errors=errors,
+    )
+
+
+def export_stored_plan(
+    plan_id: str,
+    req: ExportPlanRequest,
+    store: Optional[SeatingPlanStore] = None,
+    s3_service: Optional[S3StorageService] = None,
+) -> ExportPlanResponse:
+    """Serialize a stored seating plan to CSV or JSON and upload privately to S3."""
+    plan = get_stored_plan(plan_id, store=store)
+    svc = s3_service or get_s3_service()
+
+    if req.format == "csv":
+        payload = export_plan_to_csv(plan)
+    else:
+        payload = export_plan_to_json(plan)
+
+    s3_key = svc.upload_plan_export(
+        plan_id=plan.plan_id,
+        version=plan.version,
+        fmt=req.format,
+        data=payload,
+    )
+    presigned_url = (
+        svc.generate_presigned_download_url(s3_key) if req.include_presigned_url else None
+    )
+    return ExportPlanResponse(
+        plan_id=plan.plan_id,
+        version=plan.version,
+        format=req.format,
+        s3_bucket=svc.bucket_name,
+        s3_key=s3_key,
+        byte_size=len(payload),
+        presigned_url=presigned_url,
+        expires_in_seconds=svc.presigned_expiry_seconds if req.include_presigned_url else None,
+    )
+
+
+def verify_export_key_scope(plan_id: str, s3_key: str, s3_service: Optional[S3StorageService] = None) -> None:
+    """Ensure s3_key strictly belongs to exports/{safe_plan_id}/ to prevent arbitrary key reads."""
+    svc = s3_service or get_s3_service()
+    safe_plan = svc.sanitize_segment(plan_id, fallback="plan")
+    expected_prefix = f"exports/{safe_plan}/"
+    if not s3_key.startswith(expected_prefix) or ".." in s3_key:
+        raise ValueError(f"Export key '{s3_key}' is not authorized for plan '{plan_id}'.")
+
+
+def get_export_presigned_url(
+    plan_id: str,
+    s3_key: str,
+    store: Optional[SeatingPlanStore] = None,
+    s3_service: Optional[S3StorageService] = None,
+) -> PresignedDownloadResponse:
+    """Return a short-lived presigned download URL for a scoped plan export."""
+    get_stored_plan(plan_id, store=store)
+    svc = s3_service or get_s3_service()
+    verify_export_key_scope(plan_id, s3_key, svc)
+    # Verify object exists before signing
+    svc.get_object_bytes(s3_key)
+    url = svc.generate_presigned_download_url(s3_key)
+    return PresignedDownloadResponse(
+        plan_id=plan_id,
+        s3_key=s3_key,
+        presigned_url=url,
+        expires_in_seconds=svc.presigned_expiry_seconds,
+    )
+
+
+def stream_export_bytes(
+    plan_id: str,
+    s3_key: str,
+    store: Optional[SeatingPlanStore] = None,
+    s3_service: Optional[S3StorageService] = None,
+) -> tuple[bytes, str, str]:
+    """Fetch private export bytes from S3 after verifying plan existence and key scope."""
+    get_stored_plan(plan_id, store=store)
+    svc = s3_service or get_s3_service()
+    verify_export_key_scope(plan_id, s3_key, svc)
+    data = svc.get_object_bytes(s3_key)
+    if s3_key.endswith(".json"):
+        return data, "application/json; charset=utf-8", f"{svc.sanitize_segment(plan_id)}_seating.json"
+    return data, "text/csv; charset=utf-8", f"{svc.sanitize_segment(plan_id)}_seating.csv"

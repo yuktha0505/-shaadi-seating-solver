@@ -2,13 +2,23 @@
 
 from __future__ import annotations
 
+import io
+from typing import Literal, Union
+
 import ortools
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, File, HTTPException, Query, UploadFile
+from fastapi.responses import StreamingResponse
 
 from app.core.config import get_settings
 from app.models.api_schemas import (
     CreatePlanRequest,
+    ExportPlanRequest,
+    ExportPlanResponse,
+    GuestCsvUploadResponse,
+    GuestImportRequest,
+    GuestImportResponse,
     HealthResponse,
+    PresignedDownloadResponse,
     ReoptimizePlanRequest,
     RsvpStageResponse,
     SeatingOptimizeRequest,
@@ -28,12 +38,19 @@ from app.services.seating_service import (
     PlanNotFoundError,
     compute_venue_metrics,
     create_stored_plan,
+    export_stored_plan,
+    get_export_presigned_url,
     get_stored_plan,
+    import_and_validate_guests,
     optimize_seating_plan,
     reoptimize_stored_plan,
     stage_rsvp_changes,
+    stream_export_bytes,
+    upload_guest_csv_file,
     validate_submitted_seating,
 )
+from app.storage.base import OptimisticConcurrencyError, StorageServiceError
+from app.storage.s3_service import InvalidUploadError, S3ObjectNotFoundError
 
 router = APIRouter()
 
@@ -97,9 +114,11 @@ def create_plan(payload: CreatePlanRequest) -> StoredSeatingPlan:
     """Create, optimize, validate, and store an initial versioned seating plan."""
     try:
         return create_stored_plan(payload)
-    except PlanInfeasibleOrTimeoutError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-    except ValueError as exc:
+    except OptimisticConcurrencyError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except StorageServiceError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except (PlanInfeasibleOrTimeoutError, ValueError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
@@ -114,6 +133,8 @@ def get_plan(plan_id: str) -> StoredSeatingPlan:
         return get_stored_plan(plan_id)
     except PlanNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except StorageServiceError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
 @router.post(
@@ -127,6 +148,10 @@ def submit_rsvp_changes(plan_id: str, payload: RsvpChangeRequest) -> RsvpStageRe
         return stage_rsvp_changes(plan_id, payload)
     except PlanNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except OptimisticConcurrencyError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except StorageServiceError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -139,11 +164,99 @@ def submit_rsvp_changes(plan_id: str, payload: RsvpChangeRequest) -> RsvpStageRe
 def reoptimize_plan(plan_id: str, payload: ReoptimizePlanRequest) -> ReoptimizationResult:
     """
     Reoptimize a stored seating plan after RSVP changes with minimal movement
-    while preserving the previous plan if reoptimization fails or times out.
+    while preserving the previous plan if reoptimization fails, times out, or conflicts.
     """
     try:
         return reoptimize_stored_plan(plan_id, payload)
     except PlanNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except OptimisticConcurrencyError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except StorageServiceError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.post(
+    "/api/v1/guests/upload-csv",
+    response_model=GuestCsvUploadResponse,
+    tags=["Guests & Exports (S3)"],
+)
+async def upload_guests_csv(file: UploadFile = File(...)) -> GuestCsvUploadResponse:
+    """Validate and upload a guest CSV file to private S3 storage."""
+    data = await file.read()
+    try:
+        return upload_guest_csv_file(
+            filename=file.filename,
+            content_type=file.content_type,
+            data=data,
+        )
+    except InvalidUploadError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except StorageServiceError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@router.post(
+    "/api/v1/guests/import",
+    response_model=GuestImportResponse,
+    tags=["Guests & Exports (S3)"],
+)
+def import_guests(payload: GuestImportRequest) -> GuestImportResponse:
+    """Import and validate guest records from an uploaded S3 key or raw CSV content."""
+    try:
+        return import_and_validate_guests(payload)
+    except S3ObjectNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except StorageServiceError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.post(
+    "/api/v1/seating/plans/{plan_id}/export",
+    response_model=ExportPlanResponse,
+    tags=["Guests & Exports (S3)"],
+)
+def export_plan(plan_id: str, payload: ExportPlanRequest) -> ExportPlanResponse:
+    """Export a stored seating plan (CSV or JSON) to private S3 storage with presigned download URL."""
+    try:
+        return export_stored_plan(plan_id, payload)
+    except PlanNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except StorageServiceError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.get(
+    "/api/v1/seating/plans/{plan_id}/exports/download",
+    response_model=None,
+    tags=["Guests & Exports (S3)"],
+)
+def download_plan_export(
+    plan_id: str,
+    s3_key: str = Query(..., min_length=1),
+    mode: Literal["stream", "presigned"] = Query(default="stream"),
+) -> Union[PresignedDownloadResponse, StreamingResponse]:
+    """Download an exported seating plan safely via presigned URL or streaming response."""
+    try:
+        if mode == "presigned":
+            return get_export_presigned_url(plan_id, s3_key)
+        data, media_type, download_name = stream_export_bytes(plan_id, s3_key)
+        return StreamingResponse(
+            io.BytesIO(data),
+            media_type=media_type,
+            headers={"Content-Disposition": f'attachment; filename="{download_name}"'},
+        )
+    except (PlanNotFoundError, S3ObjectNotFoundError) as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except StorageServiceError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
