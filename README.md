@@ -18,6 +18,24 @@ Indian winter weddings (*shaadis*, *sangeet* nights, and outdoor shamiana recept
 
 **Shaadi Seating Solver** models physical venue zones, operational states (`NORMAL`, `REDUCED_HEATING`, `HEATER_FAILURE`, `UNAVAILABLE`), guest comfort tiers, accessibility caps, incompatibilities, and minimal-movement reoptimization inside an exact **Google OR-Tools CP-SAT** pipeline paired with an independent constraint validator.
 
+## Live Demo & Evaluator Credentials
+
+**Live Application:** https://shaadi-seating-solver.vercel.app
+
+**Demo Login**
+
+- **Email:** smartminds0024@gmail.com
+- **Password:** Aws@2012
+
+### Getting Started
+1. Open the live application.
+2. Sign in using the demo credentials above.
+3. Navigate to the Organizer Dashboard.
+4. Click **Load & Optimize Sample Wedding**.
+5. Explore guest management, seating optimization, RSVP workflows, venue configuration, and winter incident planning.
+
+A dedicated demo account with an isolated workspace is provided for evaluation. You do not need to create an account or configure anything.
+
 ---
 
 ## Deployed Architecture (Verified December 20, 2026)
