@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+import threading
 from typing import Dict, Optional
 
 from app.core.config import get_settings
@@ -10,7 +11,7 @@ from app.models.domain import StoredSeatingPlan
 
 
 class OptimisticConcurrencyError(RuntimeError):
-    """Raised when a plan update conflicts with a newer stored version."""
+    """Raised when a plan update conflicts with a newer stored version or revision."""
 
 
 class StorageServiceError(RuntimeError):
@@ -25,14 +26,17 @@ class SeatingPlanStore(ABC):
         self,
         plan: StoredSeatingPlan,
         expected_version: Optional[int] = None,
+        expected_revision: Optional[int] = None,
+        expected_pending_proposal_id: Optional[str] = None,
+        require_no_pending_proposal: bool = False,
     ) -> None:
         """
-        Persist a seating plan snapshot.
+        Persist a seating plan snapshot atomically.
 
-        If expected_version is None and plan.version == 1, enforces creation only
-        (fails if plan_id already exists).
-        If expected_version is provided, enforces optimistic concurrency check
-        (current stored version must equal expected_version).
+        If expected_version is None and expected_revision is None and plan.version == 1,
+        enforces creation only (fails if plan_id already exists).
+        If expected_version and/or expected_revision are provided, enforces optimistic
+        concurrency checks and optional pending-proposal preconditions.
         """
 
     @abstractmethod
@@ -46,39 +50,78 @@ class SeatingPlanStore(ABC):
 
 class InMemoryPlanStore(SeatingPlanStore):
     """
-    In-memory versioned plan store for local development and tests.
+    Thread-safe in-memory versioned plan store for local development and tests.
     NOTE: Does NOT provide durable persistence across process restarts.
     """
 
     def __init__(self) -> None:
         self._store: Dict[str, StoredSeatingPlan] = {}
+        self._lock = threading.RLock()
 
     def save_plan(
         self,
         plan: StoredSeatingPlan,
         expected_version: Optional[int] = None,
+        expected_revision: Optional[int] = None,
+        expected_pending_proposal_id: Optional[str] = None,
+        require_no_pending_proposal: bool = False,
     ) -> None:
-        existing = self._store.get(plan.plan_id)
-        if expected_version is None:
-            if plan.version == 1 and existing is not None:
+        if require_no_pending_proposal and expected_pending_proposal_id is not None:
+            raise ValueError("Cannot require both no pending proposal and a specific expected_pending_proposal_id.")
+
+        with self._lock:
+            existing = self._store.get(plan.plan_id)
+            if expected_version is None and expected_revision is None:
+                if plan.version != 1 or plan.revision != 1:
+                    raise OptimisticConcurrencyError(
+                        f"Creating plan '{plan.plan_id}' requires version=1 and revision=1, "
+                        f"got version={plan.version}, revision={plan.revision}."
+                    )
+                if existing is not None:
+                    raise OptimisticConcurrencyError(
+                        f"Plan '{plan.plan_id}' already exists (version={existing.version}, revision={existing.revision})."
+                    )
+            else:
+                if existing is None:
+                    raise OptimisticConcurrencyError(
+                        f"Concurrent modification on plan '{plan.plan_id}': plan does not exist."
+                    )
+                if expected_version is not None and existing.version != expected_version:
+                    raise OptimisticConcurrencyError(
+                        f"Concurrent modification on plan '{plan.plan_id}': "
+                        f"expected version {expected_version}, found {existing.version}."
+                    )
+                if expected_revision is not None and existing.revision != expected_revision:
+                    raise OptimisticConcurrencyError(
+                        f"Concurrent modification on plan '{plan.plan_id}': "
+                        f"expected revision {expected_revision}, found {existing.revision}."
+                    )
+
+            actual_pid = (
+                existing.pending_cold_wave_proposal.proposal_id
+                if existing is not None and existing.pending_cold_wave_proposal is not None
+                else None
+            )
+            if require_no_pending_proposal and actual_pid is not None:
                 raise OptimisticConcurrencyError(
-                    f"Plan '{plan.plan_id}' already exists (version={existing.version})."
+                    f"Plan '{plan.plan_id}' already has pending Cold Wave proposal '{actual_pid}'."
                 )
-        else:
-            if existing is None or existing.version != expected_version:
-                actual = existing.version if existing is not None else None
+            if expected_pending_proposal_id is not None and actual_pid != expected_pending_proposal_id:
                 raise OptimisticConcurrencyError(
-                    f"Concurrent modification on plan '{plan.plan_id}': "
-                    f"expected version {expected_version}, found {actual}."
+                    f"Pending Cold Wave proposal mismatch on plan '{plan.plan_id}': "
+                    f"expected '{expected_pending_proposal_id}', found '{actual_pid}'."
                 )
-        self._store[plan.plan_id] = plan.model_copy(deep=True)
+
+            self._store[plan.plan_id] = plan.model_copy(deep=True)
 
     def get_plan(self, plan_id: str) -> Optional[StoredSeatingPlan]:
-        found = self._store.get(plan_id)
-        return found.model_copy(deep=True) if found is not None else None
+        with self._lock:
+            found = self._store.get(plan_id)
+            return found.model_copy(deep=True) if found is not None else None
 
     def clear(self) -> None:
-        self._store.clear()
+        with self._lock:
+            self._store.clear()
 
 
 _MEMORY_STORE = InMemoryPlanStore()

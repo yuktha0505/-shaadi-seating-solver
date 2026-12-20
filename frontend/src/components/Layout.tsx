@@ -8,13 +8,17 @@ import {
   GitCompareArrows,
   Info,
   LayoutDashboard,
+  LogOut,
   Menu,
   RefreshCw,
+  ShieldCheck,
+  Snowflake,
   Sparkles,
   Users,
   X,
 } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
+import { useOptionalAuth } from '../context/AuthContext'
 import { useSeating, type NavPage } from '../context/SeatingContext'
 import { ValidationStatusBadge } from './ZoneBadge'
 
@@ -63,6 +67,12 @@ const NAV_ITEMS: NavItem[] = [
     icon: GitCompareArrows,
   },
   {
+    id: 'cold-wave',
+    label: 'Cold Wave Mode',
+    sublabel: 'Heating incidents & reviews',
+    icon: Snowflake,
+  },
+  {
     id: 'export',
     label: 'Export Plan',
     sublabel: 'CSV & JSON downloads',
@@ -71,6 +81,7 @@ const NAV_ITEMS: NavItem[] = [
 ]
 
 export function Layout({ children }: { children: ReactNode }) {
+  const { authEnabled, user, logout } = useOptionalAuth()
   const {
     activePage,
     setActivePage,
@@ -79,12 +90,17 @@ export function Layout({ children }: { children: ReactNode }) {
     refreshHealth,
     plan,
     venue,
+    pendingColdWaveProposal,
     isDemoEvent,
     banner,
     clearBanner,
     busyAction,
   } = useSeating()
   const [mobileOpen, setMobileOpen] = useState(false)
+
+  const activePendingProposal = plan
+    ? (pendingColdWaveProposal ?? plan.pending_cold_wave_proposal ?? null)
+    : null
 
   const pendingCount = plan?.pending_rsvp_changes
     ? plan.pending_rsvp_changes.add_guests.length +
@@ -110,7 +126,11 @@ export function Layout({ children }: { children: ReactNode }) {
               Shaadi Seating Solver
             </p>
             <p className="text-xs text-[#635854]">
-              {plan ? `${plan.plan_id} · v${plan.version}` : 'Winter Event Planner'}
+              {plan
+                ? `${plan.plan_id} · v${plan.version} · ${
+                    plan.revision !== undefined ? `r${plan.revision}` : 'r—'
+                  }`
+                : 'Winter Event Planner'}
             </p>
           </div>
         </div>
@@ -180,7 +200,13 @@ export function Layout({ children }: { children: ReactNode }) {
                     {plan ? `Plan ${plan.plan_id}` : 'Draft event'}
                   </span>
                   <span className="font-semibold text-[#6B1D2F]">
-                    {plan ? `v${plan.version}` : 'Unsaved'}
+                    {plan
+                      ? `v${plan.version} · ${
+                          plan.revision !== undefined
+                            ? `r${plan.revision}`
+                            : 'r—'
+                        }`
+                      : 'Unsaved'}
                   </span>
                 </div>
               </div>
@@ -221,6 +247,17 @@ export function Layout({ children }: { children: ReactNode }) {
                           }`}
                         >
                           {pendingCount}
+                        </span>
+                      )}
+                      {item.id === 'cold-wave' && activePendingProposal && (
+                        <span
+                          className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
+                            isActive
+                              ? 'bg-white text-[#6B1D2F]'
+                              : 'bg-amber-600 text-white'
+                          }`}
+                        >
+                          Pending
                         </span>
                       )}
                     </div>
@@ -297,7 +334,8 @@ export function Layout({ children }: { children: ReactNode }) {
               <>
                 <span className="text-[#E2D7C5]">/</span>
                 <span className="text-xs font-mono text-[#635854] truncate">
-                  {plan.plan_id} (v{plan.version})
+                  {plan.plan_id} (v{plan.version} ·{' '}
+                  {plan.revision !== undefined ? `r${plan.revision}` : 'r—'})
                 </span>
               </>
             )}
@@ -318,11 +356,64 @@ export function Layout({ children }: { children: ReactNode }) {
             ) : venue ? (
               <ValidationStatusBadge status="DRAFT" compact />
             ) : null}
+            {authEnabled && user && (
+              <div
+                data-testid="authenticated-user-controls"
+                className="inline-flex items-center gap-2 rounded-full border border-[#E2D7C5] bg-[#FAF7F2] pl-3 pr-1.5 py-1 text-xs"
+              >
+                <ShieldCheck className="h-3.5 w-3.5 text-emerald-700 shrink-0" />
+                <span className="max-w-[180px] truncate font-medium text-[#241E1C]">
+                  {user.displayLabel}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void logout()}
+                  className="inline-flex items-center gap-1 rounded-full border border-[#E2D7C5] bg-white px-2.5 py-0.5 font-semibold text-[#6B1D2F] hover:bg-[#F7ECEE]"
+                >
+                  <LogOut className="h-3 w-3" />
+                  Sign out
+                </button>
+              </div>
+            )}
           </div>
         </div>
 
         {/* Global Notification Banner */}
         <div className="mx-auto max-w-7xl px-4 sm:px-8 pt-5">
+          {plan && activePendingProposal && (
+            <div
+              role="status"
+              data-testid="global-pending-cold-wave-banner"
+              className="mb-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950 shadow-xs"
+            >
+              <div className="flex items-start gap-2.5">
+                <Snowflake className="h-5 w-5 shrink-0 text-amber-700 mt-0.5" />
+                <div>
+                  <p className="font-semibold">
+                    Pending Cold Wave Proposal ({activePendingProposal.proposal_id})
+                  </p>
+                  <p className="mt-0.5 text-xs text-amber-900">
+                    Target zone{' '}
+                    <span className="font-mono font-semibold">
+                      {activePendingProposal.target_zone_id}
+                    </span>{' '}
+                    → {activePendingProposal.target_operational_state}. Active
+                    seating v{plan.version} ·{' '}
+                    {plan.revision !== undefined ? `r${plan.revision}` : 'r—'}{' '}
+                    is unchanged; RSVP updates are paused until reviewed.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => handleSelectPage('cold-wave')}
+                className="shrink-0 self-start sm:self-auto rounded-lg bg-[#6B1D2F] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#4F1321]"
+              >
+                Open Cold Wave Mode
+              </button>
+            </div>
+          )}
+
           {banner && (
             <div
               role="alert"

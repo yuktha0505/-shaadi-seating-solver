@@ -8,3 +8,4 @@ python-dotenv==1.2.4
 python-multipart==0.0.36
 httpx==0.29.0
 pytest==9.2.0
+PyJWT[crypto]==2.15.1

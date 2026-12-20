@@ -1,14 +1,21 @@
 import {
   Accessibility,
   AlertTriangle,
+  Ban,
   CheckCircle2,
   Crown,
   Flame,
   ShieldCheck,
+  Thermometer,
   Wind,
   XCircle,
 } from 'lucide-react'
-import type { ValidationStatus, ZoneType } from '../types/api'
+import type {
+  ValidationStatus,
+  ZoneOperationalState,
+  ZoneType,
+} from '../types/api'
+import { OPERATIONAL_STATE_META } from '../utils/physicalZones'
 
 export const ZONE_META: Record<
   ZoneType,
@@ -67,6 +74,34 @@ export function ZoneBadge({ zone }: { zone: ZoneType }) {
       )}
       {zone === 'cold_draught' && <Wind className="h-3 w-3 text-sky-700" />}
       {meta.shortLabel}
+    </span>
+  )
+}
+
+export function OperationalStateBadge({
+  state,
+  compact = false,
+}: {
+  state: ZoneOperationalState
+  compact?: boolean
+}) {
+  const meta = OPERATIONAL_STATE_META[state]
+  return (
+    <span
+      title={meta.description}
+      className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-semibold ${meta.badgeClass}`}
+    >
+      {state === 'NORMAL' && (
+        <CheckCircle2 className="h-3 w-3 text-emerald-700" />
+      )}
+      {state === 'REDUCED_HEATING' && (
+        <Thermometer className="h-3 w-3 text-amber-700" />
+      )}
+      {state === 'HEATER_FAILURE' && (
+        <AlertTriangle className="h-3 w-3 text-orange-700" />
+      )}
+      {state === 'UNAVAILABLE' && <Ban className="h-3 w-3 text-red-700" />}
+      {compact ? meta.shortLabel : meta.label}
     </span>
   )
 }

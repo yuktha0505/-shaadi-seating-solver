@@ -396,3 +396,118 @@ def test_reoptimization_validator_catches_cancelled_guest_or_movement_mismatch()
     codes = {v.code for v in val.hard_violations}
     assert "CANCELLED_GUEST_STILL_ASSIGNED" in codes
     assert "NEW_GUEST_UNASSIGNED" in codes
+
+
+def test_partial_guest_update_get_roundtrip_preserves_unset_fields_and_explicit_nulls(client: TestClient):
+    venue = _make_rsvp_venue()
+    guests = [
+        {
+            "guest_id": "G1",
+            "name": "Dadi Kamla",
+            "elderly": True,
+            "wheelchair_required": False,
+            "family_group_id": "FAM_1",
+            "companion_group_id": "COMP_1",
+            "comfort_requirement": "STANDARD",
+            "vip": True,
+        },
+        {
+            "guest_id": "G2",
+            "name": "Rohan Sharma",
+            "family_group_id": "FAM_2",
+            "companion_group_id": "COMP_1",
+            "comfort_requirement": "STANDARD",
+        },
+        {
+            "guest_id": "G3",
+            "name": "Meera Iyer",
+            "family_group_id": "FAM_3",
+            "comfort_requirement": "STANDARD",
+        },
+        {
+            "guest_id": "G4",
+            "name": "Asha Verma",
+            "companion_group_id": "COMP_1",
+            "comfort_requirement": "STANDARD",
+        },
+    ]
+
+    create_resp = client.post(
+        "/api/v1/seating/plans",
+        json={"plan_id": "partial-roundtrip-plan", "venue": venue.model_dump(mode="json"), "guests": guests},
+    )
+    assert create_resp.status_code == 201
+    assert create_resp.json()["revision"] == 1
+
+    # Stage partial updates: G1 sets comfort + clears family_group_id=None; G2 clears companion_group_id=None
+    stage_1 = client.post(
+        "/api/v1/seating/plans/partial-roundtrip-plan/rsvp?expected_revision=1",
+        json={
+            "add_guests": [],
+            "cancel_guest_ids": [],
+            "update_guests": [
+                {"guest_id": "G1", "comfort_requirement": "REQUIRES_WARM", "family_group_id": None},
+                {"guest_id": "G2", "companion_group_id": None},
+            ],
+        },
+    )
+    assert stage_1.status_code == 200
+    assert stage_1.json()["current_revision"] == 2
+
+    # Retrieve full StoredSeatingPlan via GET and verify serialization contract
+    get_resp = client.get("/api/v1/seating/plans/partial-roundtrip-plan")
+    assert get_resp.status_code == 200
+    plan_json = get_resp.json()
+    for required_key in ("plan_id", "version", "revision", "venue", "active_guests", "assignments", "table_summaries", "validation_report"):
+        assert required_key in plan_json
+
+    by_upd_id = {u["guest_id"]: u for u in plan_json["pending_rsvp_changes"]["update_guests"]}
+    assert set(by_upd_id["G1"].keys()) == {"guest_id", "comfort_requirement", "family_group_id"}
+    assert by_upd_id["G1"]["comfort_requirement"] == "REQUIRES_WARM"
+    assert by_upd_id["G1"]["family_group_id"] is None
+    assert "elderly" not in by_upd_id["G1"]
+    assert "vip" not in by_upd_id["G1"]
+
+    assert set(by_upd_id["G2"].keys()) == {"guest_id", "companion_group_id"}
+    assert by_upd_id["G2"]["companion_group_id"] is None
+    assert "family_group_id" not in by_upd_id["G2"]
+
+    # Round-trip retrieved partial updates alongside an unrelated update on G3
+    stage_2 = client.post(
+        "/api/v1/seating/plans/partial-roundtrip-plan/rsvp?expected_revision=2",
+        json={
+            "add_guests": [],
+            "cancel_guest_ids": [],
+            "update_guests": [
+                by_upd_id["G1"],
+                by_upd_id["G2"],
+                {"guest_id": "G3", "vip": True, "comfort_requirement": "COLD_SENSITIVE"},
+            ],
+        },
+    )
+    assert stage_2.status_code == 200
+    assert stage_2.json()["current_revision"] == 3
+    assert stage_2.json()["updated_count"] == 3
+
+    reopt = client.post(
+        "/api/v1/seating/plans/partial-roundtrip-plan/reoptimize",
+        json={"expected_revision": 3, "minimize_movement": True},
+    )
+    assert reopt.status_code == 200
+    reopt_plan = reopt.json()["plan"]
+    assert reopt_plan["version"] == 2
+    assert reopt_plan["revision"] == 4
+    active_by_id = {g["guest_id"]: g for g in reopt_plan["active_guests"]}
+
+    assert active_by_id["G1"]["comfort_requirement"] == "REQUIRES_WARM"
+    assert active_by_id["G1"]["family_group_id"] is None
+    assert active_by_id["G1"]["elderly"] is True
+    assert active_by_id["G1"]["vip"] is True
+    assert active_by_id["G1"]["companion_group_id"] == "COMP_1"
+
+    assert active_by_id["G2"]["companion_group_id"] is None
+    assert active_by_id["G2"]["family_group_id"] == "FAM_2"
+
+    assert active_by_id["G3"]["vip"] is True
+    assert active_by_id["G3"]["comfort_requirement"] == "COLD_SENSITIVE"
+    assert active_by_id["G3"]["family_group_id"] == "FAM_3"

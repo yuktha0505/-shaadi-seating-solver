@@ -4,11 +4,17 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react'
 import { apiClient, ApiError } from '../api/client'
+import { useOptionalAuth } from './AuthContext'
 import type {
+  ColdWaveDecisionRequest,
+  ColdWaveProposal,
+  ColdWaveProposalResponse,
+  ColdWaveProposeRequest,
   Guest,
   GuestPreferenceUpdate,
   HealthResponse,
@@ -28,6 +34,7 @@ export type NavPage =
   | 'chart'
   | 'results'
   | 'rsvp'
+  | 'cold-wave'
   | 'export'
 
 export interface AppBanner {
@@ -47,7 +54,21 @@ export interface BaselineComparison {
   reductionPercent: number | null
 }
 
-const STORAGE_PLAN_KEY = 'shaadi_active_plan_id'
+export const LEGACY_STORAGE_PLAN_KEY = 'shaadi_active_plan_id'
+
+export function resolvePlanStorageKey(params: {
+  authEnabled: boolean
+  userSub: string | null | undefined
+}): string | null {
+  if (!params.authEnabled) {
+    return LEGACY_STORAGE_PLAN_KEY
+  }
+  const trimmedSub = params.userSub?.trim()
+  if (!trimmedSub) {
+    return null
+  }
+  return `${LEGACY_STORAGE_PLAN_KEY}:${trimmedSub}`
+}
 
 export function emptyRsvpChanges(): RsvpChangeRequest {
   return {
@@ -77,7 +98,11 @@ export function mergeRsvpChanges(
   }
 
   const updateMap = new Map<string, GuestPreferenceUpdate>()
-  for (const u of current.update_guests) updateMap.set(u.guest_id, u)
+  for (const u of current.update_guests) {
+    if (!cancelSet.has(u.guest_id)) {
+      updateMap.set(u.guest_id, u)
+    }
+  }
   for (const u of incoming.update_guests ?? []) {
     if (addMap.has(u.guest_id)) {
       const existingNew = addMap.get(u.guest_id)!
@@ -91,13 +116,43 @@ export function mergeRsvpChanges(
           u.family_group_id !== undefined
             ? u.family_group_id
             : existingNew.family_group_id,
+        companion_group_id:
+          u.companion_group_id !== undefined
+            ? u.companion_group_id
+            : existingNew.companion_group_id,
+        comfort_requirement:
+          u.comfort_requirement ?? existingNew.comfort_requirement,
         incompatible_guest_ids:
           u.incompatible_guest_ids ?? existingNew.incompatible_guest_ids,
         vip: u.vip ?? existingNew.vip,
         preferences: u.preferences ?? existingNew.preferences,
       })
     } else if (!cancelSet.has(u.guest_id)) {
-      updateMap.set(u.guest_id, { ...updateMap.get(u.guest_id), ...u })
+      const prevUpd = updateMap.get(u.guest_id)
+      const mergedUpd: GuestPreferenceUpdate = {
+        ...(prevUpd ?? { guest_id: u.guest_id }),
+        guest_id: u.guest_id,
+      }
+      if (u.name !== undefined) mergedUpd.name = u.name
+      if (u.elderly !== undefined) mergedUpd.elderly = u.elderly
+      if (u.wheelchair_required !== undefined) {
+        mergedUpd.wheelchair_required = u.wheelchair_required
+      }
+      if (u.family_group_id !== undefined) {
+        mergedUpd.family_group_id = u.family_group_id
+      }
+      if (u.companion_group_id !== undefined) {
+        mergedUpd.companion_group_id = u.companion_group_id
+      }
+      if (u.comfort_requirement !== undefined) {
+        mergedUpd.comfort_requirement = u.comfort_requirement
+      }
+      if (u.incompatible_guest_ids !== undefined) {
+        mergedUpd.incompatible_guest_ids = u.incompatible_guest_ids
+      }
+      if (u.vip !== undefined) mergedUpd.vip = u.vip
+      if (u.preferences !== undefined) mergedUpd.preferences = u.preferences
+      updateMap.set(u.guest_id, mergedUpd)
     }
   }
 
@@ -177,11 +232,16 @@ interface SeatingContextValue {
   lastOptimizationResult: OptimizationResult | null
   lastReoptimizationResult: ReoptimizationResult | null
   baselineComparison: BaselineComparison | null
+  pendingColdWaveProposal: ColdWaveProposal | null
+  lastColdWaveProposalResponse: ColdWaveProposalResponse | null
   isDemoEvent: boolean
   busyAction: string | null
+  isPlanTransitioning: boolean
+  persistedPlanId: string | null
   banner: AppBanner | null
   clearBanner: () => void
   setBanner: (banner: AppBanner | null) => void
+  clearColdWaveDiagnostics: () => void
   loadSampleDemo: (options?: { createPlanImmediately?: boolean }) => Promise<void>
   loadPlanById: (planId: string) => Promise<void>
   resetWorkspace: () => void
@@ -189,12 +249,16 @@ interface SeatingContextValue {
     venueOverride?: Venue,
     guestsOverride?: Guest[],
   ) => Promise<VenueValidateResponse | null>
-  generateSeatingPlan: (customPlanId?: string) => Promise<void>
+  generateSeatingPlan: (customPlanId?: string) => Promise<boolean>
   saveDraftGuest: (guest: Guest, isEdit: boolean) => Promise<boolean>
   cancelOrRemoveGuest: (guestId: string) => Promise<boolean>
   applyImportedGuests: (
     importedGuests: Guest[],
     mode: 'replace_draft' | 'stage_additions',
+    options?: {
+      confirmReplacePlan?: boolean
+      confirmUnresolvedPersistedWorkspace?: boolean
+    },
   ) => Promise<boolean>
   stageRsvpChanges: (
     changes: RsvpChangeRequest,
@@ -205,6 +269,12 @@ interface SeatingContextValue {
     minimizeMovement?: boolean
     compareWithFullReopt?: boolean
   }) => Promise<ReoptimizationResult | null>
+  proposeColdWave: (
+    request: Omit<ColdWaveProposeRequest, 'expected_revision'>,
+  ) => Promise<ColdWaveProposalResponse | null>
+  refreshPendingColdWaveProposal: () => Promise<ColdWaveProposal | null>
+  approveColdWaveProposal: () => Promise<StoredSeatingPlan | null>
+  rejectColdWaveProposal: () => Promise<StoredSeatingPlan | null>
 }
 
 const SeatingContext = createContext<SeatingContextValue | undefined>(undefined)
@@ -219,7 +289,46 @@ function formatApiError(err: unknown): string {
   return err instanceof Error ? err.message : 'Unexpected error occurred'
 }
 
+interface ColdWaveInFlightLock {
+  token: number
+  action: 'propose' | 'refresh' | 'approve' | 'reject'
+  epoch: number
+  planId: string
+}
+
+function isOlderPlanSnapshot(
+  candidate: StoredSeatingPlan,
+  current: StoredSeatingPlan | null,
+): boolean {
+  if (!current || current.plan_id !== candidate.plan_id) return false
+  if (candidate.version < current.version) return true
+  if (
+    candidate.version === current.version &&
+    candidate.revision !== undefined &&
+    current.revision !== undefined &&
+    candidate.revision < current.revision
+  ) {
+    return true
+  }
+  return false
+}
+
 export function SeatingProvider({ children }: { children: ReactNode }) {
+  const { authEnabled, authReady, isAuthenticated, user } = useOptionalAuth()
+  const activeStorageKey = useMemo(
+    () =>
+      resolvePlanStorageKey({
+        authEnabled,
+        userSub: user?.sub ?? null,
+      }),
+    [authEnabled, user?.sub],
+  )
+  const identityScopeKey = !authEnabled
+    ? '__dev_anonymous__'
+    : authReady && isAuthenticated && user?.sub
+      ? `user:${user.sub}`
+      : '__unauthenticated__'
+
   const [activePage, setActivePage] = useState<NavPage>('dashboard')
   const [health, setHealth] = useState<HealthResponse | null>(null)
   const [healthError, setHealthError] = useState<string | null>(null)
@@ -234,9 +343,104 @@ export function SeatingProvider({ children }: { children: ReactNode }) {
     useState<ReoptimizationResult | null>(null)
   const [baselineComparison, setBaselineComparison] =
     useState<BaselineComparison | null>(null)
+  const [pendingColdWaveProposal, setPendingColdWaveProposal] =
+    useState<ColdWaveProposal | null>(null)
+  const [lastColdWaveProposalResponse, setLastColdWaveProposalResponse] =
+    useState<ColdWaveProposalResponse | null>(null)
   const [isDemoEvent, setIsDemoEvent] = useState(false)
   const [busyAction, setBusyAction] = useState<string | null>(null)
+  const [isPlanTransitioning, setIsPlanTransitioning] = useState(() =>
+    Boolean(activeStorageKey && localStorage.getItem(activeStorageKey)?.trim()),
+  )
+  const [persistedPlanId, setPersistedPlanId] = useState<string | null>(() => {
+    if (!activeStorageKey) return null
+    const saved = localStorage.getItem(activeStorageKey)?.trim()
+    return saved ? saved : null
+  })
   const [banner, setBanner] = useState<AppBanner | null>(null)
+
+  const planEpochRef = useRef(0)
+  const planTransitionSeqRef = useRef(0)
+  const activePlanTransitionRef = useRef<number | null>(null)
+  const latestPlanRef = useRef<StoredSeatingPlan | null>(null)
+  const coldWaveLockSeqRef = useRef(0)
+  const coldWaveInFlightRef = useRef<ColdWaveInFlightLock | null>(null)
+  const activeStorageKeyRef = useRef<string | null>(activeStorageKey)
+  const prevIdentityScopeRef = useRef<string>(identityScopeKey)
+
+  useEffect(() => {
+    latestPlanRef.current = plan
+  }, [plan])
+
+  useEffect(() => {
+    activeStorageKeyRef.current = activeStorageKey
+  }, [activeStorageKey])
+
+  const clearInMemoryWorkspace = useCallback(() => {
+    planEpochRef.current += 1
+    activePlanTransitionRef.current = null
+    coldWaveInFlightRef.current = null
+    setIsPlanTransitioning(false)
+    setBusyAction(null)
+    setPersistedPlanId(null)
+    latestPlanRef.current = null
+    setPlan(null)
+    setVenue(null)
+    setDraftGuests([])
+    setVenueValidation(null)
+    setLastOptimizationResult(null)
+    setLastReoptimizationResult(null)
+    setBaselineComparison(null)
+    setPendingColdWaveProposal(null)
+    setLastColdWaveProposalResponse(null)
+    setIsDemoEvent(false)
+    setActivePage('dashboard')
+    setBanner(null)
+  }, [])
+
+  const beginPlanTransition = useCallback((): number => {
+    const token = ++planTransitionSeqRef.current
+    activePlanTransitionRef.current = token
+    setIsPlanTransitioning(true)
+    return token
+  }, [])
+
+  const endPlanTransition = useCallback((token: number) => {
+    if (activePlanTransitionRef.current === token) {
+      activePlanTransitionRef.current = null
+      setIsPlanTransitioning(false)
+    }
+  }, [])
+
+  const isContextStillTarget = useCallback(
+    (epoch: number, targetPlanId: string): boolean =>
+      planEpochRef.current === epoch &&
+      latestPlanRef.current?.plan_id === targetPlanId,
+    [],
+  )
+
+  const acquireColdWaveLock = useCallback(
+    (
+      action: ColdWaveInFlightLock['action'],
+      epoch: number,
+      planId: string,
+    ): number | null => {
+      const existing = coldWaveInFlightRef.current
+      if (existing && existing.epoch === epoch && existing.planId === planId) {
+        return null
+      }
+      const token = ++coldWaveLockSeqRef.current
+      coldWaveInFlightRef.current = { token, action, epoch, planId }
+      return token
+    },
+    [],
+  )
+
+  const releaseColdWaveLock = useCallback((token: number) => {
+    if (coldWaveInFlightRef.current?.token === token) {
+      coldWaveInFlightRef.current = null
+    }
+  }, [])
 
   const guests = useMemo(
     () => (plan ? plan.active_guests : draftGuests),
@@ -244,6 +448,209 @@ export function SeatingProvider({ children }: { children: ReactNode }) {
   )
 
   const clearBanner = useCallback(() => setBanner(null), [])
+  const clearColdWaveDiagnostics = useCallback(
+    () => setLastColdWaveProposalResponse(null),
+    [],
+  )
+
+  const syncPendingProposalIntoPlan = useCallback(
+    (targetPlanId: string, proposal: ColdWaveProposal | null) => {
+      if (latestPlanRef.current?.plan_id !== targetPlanId) return
+      latestPlanRef.current = {
+        ...latestPlanRef.current,
+        pending_cold_wave_proposal: proposal,
+      }
+      setPendingColdWaveProposal(proposal)
+      setPlan((prev) =>
+        prev && prev.plan_id === targetPlanId
+          ? { ...prev, pending_cold_wave_proposal: proposal }
+          : prev,
+      )
+    },
+    [],
+  )
+
+  const syncPlanAfterConflict = useCallback(
+    async (targetPlanId: string, epoch: number) => {
+      try {
+        const refreshedPlan = await apiClient.getPlan(targetPlanId)
+        if (!isContextStillTarget(epoch, targetPlanId)) return
+        if (refreshedPlan.plan_id !== targetPlanId) return
+        if (isOlderPlanSnapshot(refreshedPlan, latestPlanRef.current)) return
+
+        let effectivePlan: StoredSeatingPlan = refreshedPlan
+        let syncedProposal: ColdWaveProposal | null =
+          refreshedPlan.pending_cold_wave_proposal ?? null
+        try {
+          const fetchedProposal =
+            await apiClient.getPendingColdWaveProposal(targetPlanId)
+          if (!isContextStillTarget(epoch, targetPlanId)) return
+          if (fetchedProposal.plan_id !== targetPlanId) return
+          syncedProposal = fetchedProposal
+        } catch (proposalErr) {
+          if (!isContextStillTarget(epoch, targetPlanId)) return
+          if (isOlderPlanSnapshot(refreshedPlan, latestPlanRef.current)) return
+
+          if (proposalErr instanceof ApiError && proposalErr.status === 404) {
+            if (!refreshedPlan.pending_cold_wave_proposal) {
+              syncedProposal = null
+            } else {
+              try {
+                const latestRemotePlan = await apiClient.getPlan(targetPlanId)
+                if (!isContextStillTarget(epoch, targetPlanId)) return
+                if (latestRemotePlan.plan_id !== targetPlanId) return
+                if (isOlderPlanSnapshot(latestRemotePlan, latestPlanRef.current)) {
+                  return
+                }
+                if (
+                  isOlderPlanSnapshot(refreshedPlan, latestRemotePlan) &&
+                  !latestRemotePlan.pending_cold_wave_proposal
+                ) {
+                  effectivePlan = latestRemotePlan
+                  syncedProposal = null
+                } else {
+                  effectivePlan = latestRemotePlan
+                  syncedProposal =
+                    latestRemotePlan.pending_cold_wave_proposal ?? null
+                  if (latestRemotePlan.pending_cold_wave_proposal) {
+                    setBanner((prev) =>
+                      prev && prev.type === 'error'
+                        ? {
+                            ...prev,
+                            message: `${prev.message} Refreshed plan reported a pending proposal, but proposal lookup returned 404; reload the plan to verify state.`,
+                          }
+                        : {
+                            type: 'error',
+                            title: 'Pending proposal state mismatch',
+                            message:
+                              'Refreshed plan reported a pending proposal, but proposal lookup returned 404; reload the plan to verify state.',
+                          },
+                    )
+                  }
+                }
+              } catch (recheckErr) {
+                if (!isContextStillTarget(epoch, targetPlanId)) return
+                if (isOlderPlanSnapshot(refreshedPlan, latestPlanRef.current)) {
+                  return
+                }
+                setBanner((prev) =>
+                  prev && prev.type === 'error'
+                    ? {
+                        ...prev,
+                        message: `${prev.message} Automatic plan refresh failed (${formatApiError(recheckErr)}); reload the plan before retrying.`,
+                      }
+                    : {
+                        type: 'error',
+                        title: 'Plan synchronization failed after conflict',
+                        message: `${formatApiError(recheckErr)}. Reload the plan before retrying.`,
+                      },
+                )
+                return
+              }
+            }
+          } else {
+            setBanner((prev) =>
+              prev && prev.type === 'error'
+                ? {
+                    ...prev,
+                    message: `${prev.message} Plan revision refreshed, but pending proposal lookup failed (${formatApiError(proposalErr)}).`,
+                  }
+                : {
+                    type: 'error',
+                    title: 'Pending proposal refresh failed',
+                    message: formatApiError(proposalErr),
+                  },
+            )
+          }
+        }
+
+        if (!isContextStillTarget(epoch, targetPlanId)) return
+        const current = latestPlanRef.current
+        if (isOlderPlanSnapshot(effectivePlan, current)) return
+
+        const syncedPlan: StoredSeatingPlan = {
+          ...effectivePlan,
+          pending_cold_wave_proposal: syncedProposal,
+        }
+        latestPlanRef.current = syncedPlan
+        setPlan((prev) =>
+          isOlderPlanSnapshot(syncedPlan, prev) ? prev : syncedPlan,
+        )
+        setVenue(syncedPlan.venue)
+        setPendingColdWaveProposal(syncedProposal)
+        const versionChanged = Boolean(
+          current && syncedPlan.version !== current.version,
+        )
+        const revisionChanged = Boolean(
+          current && syncedPlan.revision !== current.revision,
+        )
+
+        if (versionChanged) {
+          setVenueValidation(null)
+          setLastReoptimizationResult(null)
+          setBaselineComparison(null)
+          setLastOptimizationResult({
+            venue_id: syncedPlan.venue.venue_id,
+            solver_status: 'SYNCED_FROM_STORE',
+            validation_status: syncedPlan.validation_report.status,
+            objective_value: null,
+            solve_duration_ms: 0,
+            plan: {
+              venue_id: syncedPlan.venue.venue_id,
+              assignments: syncedPlan.assignments,
+              table_summaries: syncedPlan.table_summaries,
+            },
+            validation_report: syncedPlan.validation_report,
+            preference_violations:
+              syncedPlan.validation_report.preference_violations,
+            diagnostics: [],
+          })
+        } else if (revisionChanged) {
+          setVenueValidation(null)
+          setLastOptimizationResult(null)
+        }
+
+        if (versionChanged || revisionChanged) {
+          try {
+            const val = await apiClient.validateVenue(
+              syncedPlan.venue,
+              syncedPlan.active_guests,
+            )
+            if (
+              isContextStillTarget(epoch, targetPlanId) &&
+              latestPlanRef.current?.version === syncedPlan.version &&
+              latestPlanRef.current?.revision === syncedPlan.revision
+            ) {
+              setVenueValidation(val)
+            }
+          } catch {
+            if (
+              isContextStillTarget(epoch, targetPlanId) &&
+              latestPlanRef.current?.version === syncedPlan.version &&
+              latestPlanRef.current?.revision === syncedPlan.revision
+            ) {
+              setVenueValidation(null)
+            }
+          }
+        }
+      } catch (syncErr) {
+        if (!isContextStillTarget(epoch, targetPlanId)) return
+        setBanner((prev) =>
+          prev && prev.type === 'error'
+            ? {
+                ...prev,
+                message: `${prev.message} Automatic plan refresh failed (${formatApiError(syncErr)}); reload the plan before retrying.`,
+              }
+            : {
+                type: 'error',
+                title: 'Plan synchronization failed after conflict',
+                message: `${formatApiError(syncErr)}. Reload the plan before retrying.`,
+              },
+        )
+      }
+    },
+    [isContextStillTarget],
+  )
 
   const refreshHealth = useCallback(async () => {
     try {
@@ -282,12 +689,19 @@ export function SeatingProvider({ children }: { children: ReactNode }) {
   const loadPlanById = useCallback(async (planId: string) => {
     const trimmed = planId.trim()
     if (!trimmed) return
+    const storageKey = activeStorageKeyRef.current
+    const epoch = ++planEpochRef.current
+    const transitionToken = beginPlanTransition()
     setBusyAction('loading-plan')
     try {
       const fetched = await apiClient.getPlan(trimmed)
+      if (planEpochRef.current !== epoch) return
+      latestPlanRef.current = fetched
       setPlan(fetched)
       setVenue(fetched.venue)
       setDraftGuests([])
+      setPendingColdWaveProposal(fetched.pending_cold_wave_proposal ?? null)
+      setLastColdWaveProposalResponse(null)
       setLastReoptimizationResult(null)
       setBaselineComparison(null)
       setLastOptimizationResult({
@@ -305,11 +719,15 @@ export function SeatingProvider({ children }: { children: ReactNode }) {
         preference_violations: fetched.validation_report.preference_violations,
         diagnostics: [],
       })
-      localStorage.setItem(STORAGE_PLAN_KEY, fetched.plan_id)
+      if (storageKey && activeStorageKeyRef.current === storageKey) {
+        localStorage.setItem(storageKey, fetched.plan_id)
+        setPersistedPlanId(fetched.plan_id)
+      }
       const val = await apiClient.validateVenue(
         fetched.venue,
         fetched.active_guests,
       )
+      if (planEpochRef.current !== epoch) return
       setVenueValidation(val)
       setBanner({
         type: 'success',
@@ -317,8 +735,15 @@ export function SeatingProvider({ children }: { children: ReactNode }) {
         message: `Restored version v${fetched.version} with ${fetched.active_guests.length} active guests.`,
       })
     } catch (err) {
-      if (err instanceof ApiError && err.status === 404) {
-        localStorage.removeItem(STORAGE_PLAN_KEY)
+      if (planEpochRef.current !== epoch) return
+      if (
+        err instanceof ApiError &&
+        err.status === 404 &&
+        storageKey &&
+        activeStorageKeyRef.current === storageKey
+      ) {
+        localStorage.removeItem(storageKey)
+        setPersistedPlanId(null)
       }
       setBanner({
         type: 'error',
@@ -326,20 +751,60 @@ export function SeatingProvider({ children }: { children: ReactNode }) {
         message: formatApiError(err),
       })
     } finally {
-      setBusyAction(null)
+      endPlanTransition(transitionToken)
+      if (planEpochRef.current === epoch) {
+        setBusyAction(null)
+      }
     }
-  }, [])
+  }, [beginPlanTransition, endPlanTransition])
 
-  // Initial startup: check backend health & restore persisted plan_id if present
+  // Initial startup & identity transition: health check, workspace isolation, and auth-gated hydration
   useEffect(() => {
     void refreshHealth()
-    const savedId = localStorage.getItem(STORAGE_PLAN_KEY)
+
+    const prevScope = prevIdentityScopeRef.current
+    if (prevScope !== identityScopeKey) {
+      prevIdentityScopeRef.current = identityScopeKey
+      if (prevScope !== '__unauthenticated__') {
+        clearInMemoryWorkspace()
+      }
+    }
+
+    if (authEnabled && (!authReady || !isAuthenticated || !activeStorageKey)) {
+      setIsPlanTransitioning(false)
+      setPersistedPlanId(null)
+      return
+    }
+
+    const hydrationStorageKey = activeStorageKey
+    if (!hydrationStorageKey) {
+      setIsPlanTransitioning(false)
+      setPersistedPlanId(null)
+      return
+    }
+
+    let cancelled = false
+    const savedId = localStorage.getItem(hydrationStorageKey)?.trim()
     if (savedId) {
+      const startupEpoch = ++planEpochRef.current
+      const transitionToken = beginPlanTransition()
+      setPersistedPlanId(savedId)
       void (async () => {
         try {
           const fetched = await apiClient.getPlan(savedId)
+          if (
+            cancelled ||
+            planEpochRef.current !== startupEpoch ||
+            activeStorageKeyRef.current !== hydrationStorageKey
+          ) {
+            return
+          }
+          latestPlanRef.current = fetched
           setPlan(fetched)
           setVenue(fetched.venue)
+          setPersistedPlanId(fetched.plan_id)
+          setPendingColdWaveProposal(fetched.pending_cold_wave_proposal ?? null)
+          setLastColdWaveProposalResponse(null)
           setLastOptimizationResult({
             venue_id: fetched.venue.venue_id,
             solver_status: 'RESTORED',
@@ -360,37 +825,94 @@ export function SeatingProvider({ children }: { children: ReactNode }) {
             fetched.venue,
             fetched.active_guests,
           )
+          if (
+            cancelled ||
+            planEpochRef.current !== startupEpoch ||
+            activeStorageKeyRef.current !== hydrationStorageKey
+          ) {
+            return
+          }
           setVenueValidation(val)
         } catch (err) {
+          if (
+            cancelled ||
+            planEpochRef.current !== startupEpoch ||
+            activeStorageKeyRef.current !== hydrationStorageKey
+          ) {
+            return
+          }
           if (err instanceof ApiError && err.status === 404) {
-            localStorage.removeItem(STORAGE_PLAN_KEY)
+            localStorage.removeItem(hydrationStorageKey)
+            setPersistedPlanId(null)
             setBanner({
               type: 'info',
               title: 'Previous session plan not found',
-              message: `Stored plan ID "${savedId}" is no longer in the backend store. Load the sample demo event or import guests to start a new plan.`,
+              message: `Stored plan ID "${savedId}" is not available for this account. Load the sample demo event or import guests to start a new plan.`,
+            })
+          } else if (err instanceof ApiError && err.status === 401) {
+            // AuthContext handles 401 logout / re-auth transition without leaving an error loop
+            setPersistedPlanId(null)
+          } else {
+            const currentStored =
+              localStorage.getItem(hydrationStorageKey)?.trim() || null
+            setPersistedPlanId(currentStored)
+            setBanner({
+              type: 'error',
+              title: 'Unable to restore persisted seating plan',
+              message: `${formatApiError(err)}. Saved plan reference "${savedId}" was preserved in browser storage.`,
             })
           }
+        } finally {
+          endPlanTransition(transitionToken)
         }
       })()
+    } else {
+      setIsPlanTransitioning(false)
+      setPersistedPlanId(null)
     }
-  }, [refreshHealth])
+
+    return () => {
+      cancelled = true
+    }
+  }, [
+    activeStorageKey,
+    authEnabled,
+    authReady,
+    beginPlanTransition,
+    clearInMemoryWorkspace,
+    endPlanTransition,
+    identityScopeKey,
+    isAuthenticated,
+    refreshHealth,
+  ])
 
   const loadSampleDemo = useCallback(
     async (options?: { createPlanImmediately?: boolean }) => {
+      const storageKey = activeStorageKeyRef.current
+      const epoch = ++planEpochRef.current
+      const transitionToken = beginPlanTransition()
       setBusyAction('loading-sample')
       setBanner(null)
       try {
         const sample = await apiClient.getSampleEvent()
+        if (planEpochRef.current !== epoch) return
         setVenue(sample.venue)
         setDraftGuests(sample.guests)
+        latestPlanRef.current = null
         setPlan(null)
-        localStorage.removeItem(STORAGE_PLAN_KEY)
+        setPendingColdWaveProposal(null)
+        setLastColdWaveProposalResponse(null)
+        if (storageKey && activeStorageKeyRef.current === storageKey) {
+          localStorage.removeItem(storageKey)
+        }
+        setPersistedPlanId(null)
         setLastOptimizationResult(null)
         setLastReoptimizationResult(null)
         setBaselineComparison(null)
         setIsDemoEvent(true)
 
         const val = await apiClient.validateVenue(sample.venue, sample.guests)
+        if (planEpochRef.current !== epoch) return
         setVenueValidation(val)
 
         if (options?.createPlanImmediately) {
@@ -398,6 +920,7 @@ export function SeatingProvider({ children }: { children: ReactNode }) {
             venue: sample.venue,
             guests: sample.guests,
           })
+          if (planEpochRef.current !== epoch) return
           setLastOptimizationResult(opt)
 
           if (
@@ -408,9 +931,15 @@ export function SeatingProvider({ children }: { children: ReactNode }) {
               venue: sample.venue,
               guests: sample.guests,
             })
+            if (planEpochRef.current !== epoch) return
+            latestPlanRef.current = created
             setPlan(created)
             setDraftGuests([])
-            localStorage.setItem(STORAGE_PLAN_KEY, created.plan_id)
+            setPendingColdWaveProposal(created.pending_cold_wave_proposal ?? null)
+            if (storageKey && activeStorageKeyRef.current === storageKey) {
+              localStorage.setItem(storageKey, created.plan_id)
+              setPersistedPlanId(created.plan_id)
+            }
             setBanner({
               type: 'success',
               title: 'Demo wedding loaded & optimized',
@@ -433,44 +962,53 @@ export function SeatingProvider({ children }: { children: ReactNode }) {
           })
         }
       } catch (err) {
+        if (planEpochRef.current !== epoch) return
         setBanner({
           type: 'error',
           title: 'Failed to load sample demo event',
           message: formatApiError(err),
         })
       } finally {
-        setBusyAction(null)
+        endPlanTransition(transitionToken)
+        if (planEpochRef.current === epoch) {
+          setBusyAction(null)
+        }
       }
     },
-    [],
+    [beginPlanTransition, endPlanTransition],
   )
 
   const resetWorkspace = useCallback(() => {
-    localStorage.removeItem(STORAGE_PLAN_KEY)
-    setPlan(null)
-    setVenue(null)
-    setDraftGuests([])
-    setVenueValidation(null)
-    setLastOptimizationResult(null)
-    setLastReoptimizationResult(null)
-    setBaselineComparison(null)
-    setIsDemoEvent(false)
+    const storageKey = activeStorageKeyRef.current
+    if (storageKey) {
+      localStorage.removeItem(storageKey)
+    }
+    clearInMemoryWorkspace()
     setBanner({
       type: 'info',
       title: 'Workspace cleared',
       message: 'Load the sample demo event or another saved plan ID to continue.',
     })
-  }, [])
+  }, [clearInMemoryWorkspace])
 
   const generateSeatingPlan = useCallback(
-    async (customPlanId?: string) => {
+    async (customPlanId?: string): Promise<boolean> => {
+      if (plan && (pendingColdWaveProposal ?? plan.pending_cold_wave_proposal)) {
+        setBanner({
+          type: 'warning',
+          title: 'New plan generation paused — Cold Wave proposal pending',
+          message:
+            'Approve or reject the pending Cold Wave proposal before generating a replacement seating plan.',
+        })
+        return false
+      }
       if (!venue) {
         setBanner({
           type: 'warning',
           title: 'No venue loaded',
           message: 'Load the sample event or a saved plan before optimizing.',
         })
-        return
+        return false
       }
       const targetGuests = plan ? plan.active_guests : draftGuests
       if (targetGuests.length === 0) {
@@ -479,9 +1017,12 @@ export function SeatingProvider({ children }: { children: ReactNode }) {
           title: 'Guest list is empty',
           message: 'Add guests or upload a guest CSV before generating seating.',
         })
-        return
+        return false
       }
 
+      const storageKey = activeStorageKeyRef.current
+      const epoch = ++planEpochRef.current
+      const transitionToken = beginPlanTransition()
       setBusyAction('optimizing')
       setBanner(null)
       try {
@@ -489,6 +1030,7 @@ export function SeatingProvider({ children }: { children: ReactNode }) {
           venue,
           guests: targetGuests,
         })
+        if (planEpochRef.current !== epoch) return false
         setLastOptimizationResult(opt)
 
         if (
@@ -502,19 +1044,28 @@ export function SeatingProvider({ children }: { children: ReactNode }) {
               opt.diagnostics[0] ||
               'Hard constraints could not be satisfied or the solver timed out. Inspect Optimization Results for diagnostics.',
           })
-          return
+          return false
         }
 
         const created = await apiClient.createPlan({
-          ...(customPlanId?.trim() ? { plan_id: customPlanId.trim() } : {}),
+          ...(customPlanId?.trim() && !authEnabled
+            ? { plan_id: customPlanId.trim() }
+            : {}),
           venue,
           guests: targetGuests,
         })
+        if (planEpochRef.current !== epoch) return false
+        latestPlanRef.current = created
         setPlan(created)
         setDraftGuests([])
+        setPendingColdWaveProposal(created.pending_cold_wave_proposal ?? null)
+        setLastColdWaveProposalResponse(null)
         setLastReoptimizationResult(null)
         setBaselineComparison(null)
-        localStorage.setItem(STORAGE_PLAN_KEY, created.plan_id)
+        if (storageKey && activeStorageKeyRef.current === storageKey) {
+          localStorage.setItem(storageKey, created.plan_id)
+          setPersistedPlanId(created.plan_id)
+        }
 
         setBanner({
           type:
@@ -522,17 +1073,31 @@ export function SeatingProvider({ children }: { children: ReactNode }) {
           title: `Plan ${created.plan_id} (v${created.version}) saved`,
           message: `Optimized ${created.active_guests.length} guests in ${opt.solve_duration_ms} ms (${opt.validation_status}).`,
         })
+        return true
       } catch (err) {
+        if (planEpochRef.current !== epoch) return false
         setBanner({
           type: 'error',
           title: 'Optimization request failed',
           message: formatApiError(err),
         })
+        return false
       } finally {
-        setBusyAction(null)
+        endPlanTransition(transitionToken)
+        if (planEpochRef.current === epoch) {
+          setBusyAction(null)
+        }
       }
     },
-    [venue, plan, draftGuests],
+    [
+      authEnabled,
+      venue,
+      plan,
+      pendingColdWaveProposal,
+      draftGuests,
+      beginPlanTransition,
+      endPlanTransition,
+    ],
   )
 
   const stageRsvpChanges = useCallback(
@@ -541,15 +1106,42 @@ export function SeatingProvider({ children }: { children: ReactNode }) {
       mode: 'merge' | 'replace' = 'merge',
     ): Promise<boolean> => {
       if (!plan) return false
+      if (activePlanTransitionRef.current !== null) {
+        setBanner({
+          type: 'info',
+          title: 'Plan change in progress',
+          message:
+            'Wait for the current plan load or generation to finish before modifying RSVP changes.',
+        })
+        return false
+      }
+      if (pendingColdWaveProposal ?? plan.pending_cold_wave_proposal) {
+        setBanner({
+          type: 'warning',
+          title: 'RSVP staging paused — Cold Wave proposal pending',
+          message:
+            'Approve or reject the pending Cold Wave proposal before staging RSVP changes.',
+        })
+        return false
+      }
+      const targetPlanId = plan.plan_id
+      const epoch = planEpochRef.current
       setBusyAction('staging-rsvp')
       try {
         const payload =
           mode === 'merge'
             ? mergeRsvpChanges(plan.pending_rsvp_changes, changes)
             : changes
-        const staged = await apiClient.stageRsvpChanges(plan.plan_id, payload)
-        const refreshed = await apiClient.getPlan(plan.plan_id)
+        const staged = await apiClient.stageRsvpChanges(
+          targetPlanId,
+          payload,
+          plan.revision,
+        )
+        const refreshed = await apiClient.getPlan(targetPlanId)
+        if (!isContextStillTarget(epoch, targetPlanId)) return false
+        latestPlanRef.current = refreshed
         setPlan(refreshed)
+        setPendingColdWaveProposal(refreshed.pending_cold_wave_proposal ?? null)
         setBanner({
           type: 'info',
           title: 'RSVP changes staged',
@@ -557,17 +1149,28 @@ export function SeatingProvider({ children }: { children: ReactNode }) {
         })
         return true
       } catch (err) {
+        if (!isContextStillTarget(epoch, targetPlanId)) return false
         setBanner({
           type: 'error',
           title: 'Failed to stage RSVP changes',
           message: formatApiError(err),
         })
+        if (err instanceof ApiError && err.isConflict) {
+          void syncPlanAfterConflict(targetPlanId, epoch)
+        }
         return false
       } finally {
-        setBusyAction(null)
+        if (isContextStillTarget(epoch, targetPlanId)) {
+          setBusyAction(null)
+        }
       }
     },
-    [plan],
+    [
+      plan,
+      pendingColdWaveProposal,
+      isContextStillTarget,
+      syncPlanAfterConflict,
+    ],
   )
 
   const clearStagedRsvpChanges = useCallback(async (): Promise<boolean> => {
@@ -579,11 +1182,24 @@ export function SeatingProvider({ children }: { children: ReactNode }) {
     async (guest: Guest, isEdit: boolean): Promise<boolean> => {
       if (!plan) {
         setDraftGuests((prev) => {
-          const exists = prev.some((g) => g.guest_id === guest.guest_id)
-          if (isEdit || exists) {
-            return prev.map((g) => (g.guest_id === guest.guest_id ? guest : g))
+          const existing = prev.find((g) => g.guest_id === guest.guest_id)
+          const mergedGuest: Guest = existing
+            ? {
+                ...guest,
+                companion_group_id:
+                  guest.companion_group_id !== undefined
+                    ? guest.companion_group_id
+                    : existing.companion_group_id,
+                comfort_requirement:
+                  guest.comfort_requirement ?? existing.comfort_requirement,
+              }
+            : guest
+          if (isEdit || existing) {
+            return prev.map((g) =>
+              g.guest_id === guest.guest_id ? mergedGuest : g,
+            )
           }
-          return [...prev, guest]
+          return [...prev, mergedGuest]
         })
         setBanner({
           type: 'success',
@@ -594,22 +1210,52 @@ export function SeatingProvider({ children }: { children: ReactNode }) {
       }
 
       if (isEdit) {
+        const existingActive = plan.active_guests.find(
+          (g) => g.guest_id === guest.guest_id,
+        )
+        const existingStagedAdd =
+          plan.pending_rsvp_changes?.add_guests.find(
+            (g) => g.guest_id === guest.guest_id,
+          )
+        const priorUpdate = plan.pending_rsvp_changes?.update_guests.find(
+          (u) => u.guest_id === guest.guest_id,
+        )
+        const baseGuest = existingActive ?? existingStagedAdd
+
+        const resolvedCompanionGroupId =
+          guest.companion_group_id !== undefined
+            ? guest.companion_group_id
+            : priorUpdate?.companion_group_id !== undefined
+              ? priorUpdate.companion_group_id
+              : baseGuest?.companion_group_id
+
+        const resolvedComfortRequirement =
+          guest.comfort_requirement ??
+          priorUpdate?.comfort_requirement ??
+          baseGuest?.comfort_requirement
+
+        const updatePayload: GuestPreferenceUpdate = {
+          guest_id: guest.guest_id,
+          name: guest.name,
+          elderly: guest.elderly,
+          wheelchair_required: guest.wheelchair_required,
+          family_group_id: guest.family_group_id ?? null,
+          ...(resolvedCompanionGroupId !== undefined
+            ? { companion_group_id: resolvedCompanionGroupId }
+            : {}),
+          ...(resolvedComfortRequirement !== undefined
+            ? { comfort_requirement: resolvedComfortRequirement }
+            : {}),
+          incompatible_guest_ids: guest.incompatible_guest_ids,
+          vip: guest.vip,
+          preferences: guest.preferences,
+        }
+
         return stageRsvpChanges(
           {
             add_guests: [],
             cancel_guest_ids: [],
-            update_guests: [
-              {
-                guest_id: guest.guest_id,
-                name: guest.name,
-                elderly: guest.elderly,
-                wheelchair_required: guest.wheelchair_required,
-                family_group_id: guest.family_group_id ?? null,
-                incompatible_guest_ids: guest.incompatible_guest_ids,
-                vip: guest.vip,
-                preferences: guest.preferences,
-              },
-            ],
+            update_guests: [updatePayload],
           },
           'merge',
         )
@@ -654,13 +1300,69 @@ export function SeatingProvider({ children }: { children: ReactNode }) {
     async (
       importedGuests: Guest[],
       mode: 'replace_draft' | 'stage_additions',
+      options?: {
+        confirmReplacePlan?: boolean
+        confirmUnresolvedPersistedWorkspace?: boolean
+      },
     ): Promise<boolean> => {
-      if (mode === 'replace_draft' || !plan) {
+      if (mode === 'replace_draft') {
+        if (activePlanTransitionRef.current !== null) {
+          setBanner({
+            type: 'info',
+            title: 'Active plan loading in progress',
+            message:
+              'Wait for the active seating plan to finish loading before replacing the guest draft.',
+          })
+          return false
+        }
+
+        const storageKey = activeStorageKeyRef.current
+        const storedPlanId = storageKey
+          ? localStorage.getItem(storageKey)?.trim() || null
+          : null
+
+        if (plan) {
+          const activePending =
+            pendingColdWaveProposal ?? plan.pending_cold_wave_proposal ?? null
+          if (activePending) {
+            setBanner({
+              type: 'warning',
+              title: 'Draft replacement blocked — Cold Wave proposal pending',
+              message: `Approve or reject pending Cold Wave proposal ${activePending.proposal_id} before replacing active plan ${plan.plan_id} with a draft guest list.`,
+            })
+            return false
+          }
+          if (!options?.confirmReplacePlan) {
+            setBanner({
+              type: 'warning',
+              title: 'Confirmation required to replace active plan workspace',
+              message: `Confirm before switching away from saved plan ${plan.plan_id} (v${plan.version}).`,
+            })
+            return false
+          }
+        } else if (storedPlanId) {
+          if (!options?.confirmUnresolvedPersistedWorkspace) {
+            setBanner({
+              type: 'warning',
+              title: 'Confirmation required — saved plan could not be inspected',
+              message: `Saved plan reference "${storedPlanId}" is persisted in this browser, but its server state could not be inspected and may contain a pending Cold Wave proposal. Confirm explicitly to replace only your local workspace reference (the backend plan will not be deleted).`,
+            })
+            return false
+          }
+        }
+
+        planEpochRef.current += 1
+        latestPlanRef.current = null
         setPlan(null)
-        localStorage.removeItem(STORAGE_PLAN_KEY)
+        if (storageKey && activeStorageKeyRef.current === storageKey) {
+          localStorage.removeItem(storageKey)
+        }
+        setPersistedPlanId(null)
         setLastOptimizationResult(null)
         setLastReoptimizationResult(null)
         setBaselineComparison(null)
+        setPendingColdWaveProposal(null)
+        setLastColdWaveProposalResponse(null)
         setDraftGuests(importedGuests)
         if (venue) {
           const val = await apiClient.validateVenue(venue, importedGuests)
@@ -672,6 +1374,16 @@ export function SeatingProvider({ children }: { children: ReactNode }) {
           message: `Loaded ${importedGuests.length} validated guests from CSV. Generate a seating plan when ready.`,
         })
         return true
+      }
+
+      if (!plan) {
+        setBanner({
+          type: 'warning',
+          title: 'No loaded seating plan',
+          message:
+            'Wait for the saved seating plan to load or create a plan before staging CSV guests as RSVP additions.',
+        })
+        return false
       }
 
       const existingIds = new Set(plan.active_guests.map((g) => g.guest_id))
@@ -694,7 +1406,7 @@ export function SeatingProvider({ children }: { children: ReactNode }) {
         'merge',
       )
     },
-    [plan, venue, stageRsvpChanges],
+    [plan, pendingColdWaveProposal, venue, stageRsvpChanges],
   )
 
   const runReoptimization = useCallback(
@@ -703,6 +1415,26 @@ export function SeatingProvider({ children }: { children: ReactNode }) {
       compareWithFullReopt?: boolean
     }): Promise<ReoptimizationResult | null> => {
       if (!plan) return null
+      if (activePlanTransitionRef.current !== null) {
+        setBanner({
+          type: 'info',
+          title: 'Plan change in progress',
+          message:
+            'Wait for the current plan load or generation to finish before running RSVP reoptimization.',
+        })
+        return null
+      }
+      if (pendingColdWaveProposal ?? plan.pending_cold_wave_proposal) {
+        setBanner({
+          type: 'warning',
+          title: 'RSVP reoptimization paused — Cold Wave proposal pending',
+          message:
+            'Approve or reject the pending Cold Wave proposal before running RSVP reoptimization.',
+        })
+        return null
+      }
+      const targetPlanId = plan.plan_id
+      const epoch = planEpochRef.current
       const minimizeMovement = options?.minimizeMovement ?? true
       const compareWithFullReopt = options?.compareWithFullReopt ?? true
       const prevAssignments = plan.assignments
@@ -710,14 +1442,23 @@ export function SeatingProvider({ children }: { children: ReactNode }) {
       setBusyAction('reoptimizing')
       setBanner(null)
       try {
-        const res = await apiClient.reoptimizePlan(plan.plan_id, {
+        const res = await apiClient.reoptimizePlan(targetPlanId, {
           minimize_movement: minimizeMovement,
+          ...(plan.revision !== undefined ? { expected_revision: plan.revision } : {}),
         })
+        if (!isContextStillTarget(epoch, targetPlanId)) return null
         setLastReoptimizationResult(res)
 
         if (res.plan && res.movement_report) {
+          latestPlanRef.current = res.plan
           setPlan(res.plan)
-          localStorage.setItem(STORAGE_PLAN_KEY, res.plan.plan_id)
+          setVenue(res.plan.venue)
+          setPendingColdWaveProposal(res.plan.pending_cold_wave_proposal ?? null)
+          setLastColdWaveProposalResponse(null)
+          if (activeStorageKeyRef.current) {
+            localStorage.setItem(activeStorageKeyRef.current, res.plan.plan_id)
+            setPersistedPlanId(res.plan.plan_id)
+          }
 
           if (res.validation_report) {
             setLastOptimizationResult({
@@ -743,6 +1484,7 @@ export function SeatingProvider({ children }: { children: ReactNode }) {
                 venue: res.plan.venue,
                 guests: res.plan.active_guests,
               })
+              if (!isContextStillTarget(epoch, targetPlanId)) return null
               if (fullOpt.plan) {
                 setBaselineComparison(
                   computeBaselineComparison({
@@ -760,17 +1502,24 @@ export function SeatingProvider({ children }: { children: ReactNode }) {
                 setBaselineComparison(null)
               }
             } catch {
+              if (!isContextStillTarget(epoch, targetPlanId)) return null
               setBaselineComparison(null)
             }
           } else {
             setBaselineComparison(null)
           }
 
-          const val = await apiClient.validateVenue(
-            res.plan.venue,
-            res.plan.active_guests,
-          )
-          setVenueValidation(val)
+          try {
+            const val = await apiClient.validateVenue(
+              res.plan.venue,
+              res.plan.active_guests,
+            )
+            if (!isContextStillTarget(epoch, targetPlanId)) return null
+            setVenueValidation(val)
+          } catch {
+            if (!isContextStillTarget(epoch, targetPlanId)) return null
+            setVenueValidation(null)
+          }
 
           setBanner({
             type:
@@ -791,17 +1540,398 @@ export function SeatingProvider({ children }: { children: ReactNode }) {
 
         return res
       } catch (err) {
+        if (!isContextStillTarget(epoch, targetPlanId)) return null
         setBanner({
           type: 'error',
           title: 'Reoptimization error',
           message: formatApiError(err),
         })
+        if (err instanceof ApiError && err.isConflict) {
+          void syncPlanAfterConflict(targetPlanId, epoch)
+        }
         return null
       } finally {
-        setBusyAction(null)
+        if (isContextStillTarget(epoch, targetPlanId)) {
+          setBusyAction(null)
+        }
       }
     },
-    [plan],
+    [
+      plan,
+      pendingColdWaveProposal,
+      isContextStillTarget,
+      syncPlanAfterConflict,
+    ],
+  )
+
+  const refreshPendingColdWaveProposal = useCallback(async (): Promise<ColdWaveProposal | null> => {
+    if (!plan) return null
+    if (activePlanTransitionRef.current !== null) {
+      setBanner({
+        type: 'info',
+        title: 'Plan change in progress',
+        message:
+          'Wait for the current plan load or generation to finish before refreshing the Cold Wave proposal.',
+      })
+      return null
+    }
+    const targetPlanId = plan.plan_id
+    const epoch = planEpochRef.current
+    const lockToken = acquireColdWaveLock('refresh', epoch, targetPlanId)
+    if (lockToken === null) return null
+    setBusyAction('cold-wave-refresh')
+    try {
+      const proposal = await apiClient.getPendingColdWaveProposal(targetPlanId)
+      if (!isContextStillTarget(epoch, targetPlanId)) return null
+      if (proposal.plan_id !== targetPlanId) return null
+      syncPendingProposalIntoPlan(targetPlanId, proposal)
+      return proposal
+    } catch (err) {
+      if (!isContextStillTarget(epoch, targetPlanId)) return null
+      if (err instanceof ApiError && err.status === 404) {
+        syncPendingProposalIntoPlan(targetPlanId, null)
+        return null
+      }
+      setBanner({
+        type: 'error',
+        title: 'Failed to refresh Cold Wave proposal',
+        message: formatApiError(err),
+      })
+      return null
+    } finally {
+      releaseColdWaveLock(lockToken)
+      if (isContextStillTarget(epoch, targetPlanId)) {
+        setBusyAction(null)
+      }
+    }
+  }, [
+    plan,
+    acquireColdWaveLock,
+    releaseColdWaveLock,
+    isContextStillTarget,
+    syncPendingProposalIntoPlan,
+  ])
+
+  const proposeColdWave = useCallback(
+    async (
+      request: Omit<ColdWaveProposeRequest, 'expected_revision'>,
+    ): Promise<ColdWaveProposalResponse | null> => {
+      if (!plan) {
+        setBanner({
+          type: 'warning',
+          title: 'No saved seating plan',
+          message: 'Generate or load a persisted seating plan before reporting a Cold Wave incident.',
+        })
+        return null
+      }
+      if (activePlanTransitionRef.current !== null) {
+        setBanner({
+          type: 'info',
+          title: 'Plan change in progress',
+          message:
+            'Wait for the current plan load or generation to finish before reporting a Cold Wave incident.',
+        })
+        return null
+      }
+      const targetPlanId = plan.plan_id
+      const epoch = planEpochRef.current
+      const lockToken = acquireColdWaveLock('propose', epoch, targetPlanId)
+      if (lockToken === null) return null
+      setBusyAction('cold-wave-propose')
+      setBanner(null)
+      setLastColdWaveProposalResponse(null)
+      try {
+        const payload: ColdWaveProposeRequest = {
+          zone_id: request.zone_id,
+          operational_state: request.operational_state,
+          ...(request.allow_pin_override !== undefined
+            ? { allow_pin_override: request.allow_pin_override }
+            : {}),
+          ...(request.time_limit_seconds !== undefined
+            ? { time_limit_seconds: request.time_limit_seconds }
+            : {}),
+          ...(request.num_workers !== undefined
+            ? { num_workers: request.num_workers }
+            : {}),
+          expected_revision: plan.revision ?? 1,
+        }
+        const res = await apiClient.proposeColdWave(targetPlanId, payload)
+        if (!isContextStillTarget(epoch, targetPlanId)) return null
+        if (res.plan_id !== targetPlanId) return null
+        setLastColdWaveProposalResponse(res)
+
+        if (res.proposal_created && res.proposal) {
+          const proposal = res.proposal
+          if (
+            latestPlanRef.current &&
+            latestPlanRef.current.plan_id === targetPlanId
+          ) {
+            latestPlanRef.current = {
+              ...latestPlanRef.current,
+              revision: res.current_revision,
+              pending_cold_wave_proposal: proposal,
+            }
+          }
+          setPendingColdWaveProposal(proposal)
+          setPlan((prev) =>
+            prev && prev.plan_id === targetPlanId
+              ? {
+                  ...prev,
+                  revision: res.current_revision,
+                  pending_cold_wave_proposal: proposal,
+                }
+              : prev,
+          )
+          setBanner({
+            type: 'info',
+            title: 'Cold Wave proposal ready for review',
+            message: `Proposal ${proposal.proposal_id} (${res.solver_status}) generated on rev ${res.current_revision}. Active seating v${res.current_version} remains unchanged until approved.`,
+          })
+        } else {
+          setBanner({
+            type: 'error',
+            title: `Cold Wave proposal could not be created (${res.validation_status})`,
+            message:
+              res.diagnostics.join(' ') ||
+              'No valid Cold Wave proposal was persisted; active seating remains intact.',
+          })
+        }
+        return res
+      } catch (err) {
+        if (!isContextStillTarget(epoch, targetPlanId)) return null
+        setBanner({
+          type: 'error',
+          title: 'Cold Wave proposal request failed',
+          message: formatApiError(err),
+        })
+        if (err instanceof ApiError && err.isConflict) {
+          void syncPlanAfterConflict(targetPlanId, epoch)
+        }
+        return null
+      } finally {
+        releaseColdWaveLock(lockToken)
+        if (isContextStillTarget(epoch, targetPlanId)) {
+          setBusyAction(null)
+        }
+      }
+    },
+    [
+      plan,
+      acquireColdWaveLock,
+      releaseColdWaveLock,
+      isContextStillTarget,
+      syncPlanAfterConflict,
+    ],
+  )
+
+  const approveColdWaveProposal = useCallback(
+    async (): Promise<StoredSeatingPlan | null> => {
+      if (!plan) return null
+      if (activePlanTransitionRef.current !== null) {
+        setBanner({
+          type: 'info',
+          title: 'Plan change in progress',
+          message:
+            'Wait for the current plan load or generation to finish before approving a Cold Wave proposal.',
+        })
+        return null
+      }
+      const activeProposal =
+        pendingColdWaveProposal ?? plan.pending_cold_wave_proposal ?? null
+      if (!activeProposal) {
+        setBanner({
+          type: 'warning',
+          title: 'No pending Cold Wave proposal',
+          message: 'Generate a Cold Wave proposal before approving.',
+        })
+        return null
+      }
+      const targetPlanId = plan.plan_id
+      const previousVersion = plan.version
+      const epoch = planEpochRef.current
+      const lockToken = acquireColdWaveLock('approve', epoch, targetPlanId)
+      if (lockToken === null) return null
+      setBusyAction('cold-wave-approve')
+      setBanner(null)
+      try {
+        const payload: ColdWaveDecisionRequest = {
+          proposal_id: activeProposal.proposal_id,
+          expected_version: plan.version,
+          expected_revision: plan.revision ?? 1,
+        }
+        const updated = await apiClient.approveColdWaveProposal(
+          targetPlanId,
+          payload,
+        )
+        if (!isContextStillTarget(epoch, targetPlanId)) return null
+        if (updated.plan_id !== targetPlanId) return null
+
+        latestPlanRef.current = updated
+        setPlan(updated)
+        setVenue(updated.venue)
+        setVenueValidation(null)
+        setPendingColdWaveProposal(updated.pending_cold_wave_proposal ?? null)
+        setLastColdWaveProposalResponse(null)
+        setLastReoptimizationResult(null)
+        setBaselineComparison(null)
+        if (activeStorageKeyRef.current) {
+          localStorage.setItem(activeStorageKeyRef.current, updated.plan_id)
+          setPersistedPlanId(updated.plan_id)
+        }
+
+        setLastOptimizationResult({
+          venue_id: updated.venue.venue_id,
+          solver_status: 'COLD_WAVE_APPROVED',
+          validation_status: updated.validation_report.status,
+          objective_value: activeProposal.comfort_objective_value ?? null,
+          solve_duration_ms: activeProposal.solve_duration_ms,
+          plan: {
+            venue_id: updated.venue.venue_id,
+            assignments: updated.assignments,
+            table_summaries: updated.table_summaries,
+          },
+          validation_report: updated.validation_report,
+          preference_violations: updated.validation_report.preference_violations,
+          diagnostics: activeProposal.diagnostics,
+        })
+
+        try {
+          const val = await apiClient.validateVenue(
+            updated.venue,
+            updated.active_guests,
+          )
+          if (isContextStillTarget(epoch, targetPlanId)) {
+            setVenueValidation(val)
+          }
+        } catch {
+          if (isContextStillTarget(epoch, targetPlanId)) {
+            setVenueValidation(null)
+          }
+        }
+
+        const versionNote =
+          updated.version > previousVersion
+            ? `updated seating to v${updated.version}`
+            : `updated zone states with 0 guest moves (v${updated.version})`
+        const approvedRevisionLabel =
+          updated.revision !== undefined ? `r${updated.revision}` : 'r—'
+        setBanner({
+          type:
+            updated.validation_report.status === 'VALID'
+              ? 'success'
+              : 'warning',
+          title: `Cold Wave proposal approved (${updated.validation_report.status})`,
+          message: `Proposal ${activeProposal.proposal_id} applied: ${versionNote}, revision ${approvedRevisionLabel}.`,
+        })
+        return updated
+      } catch (err) {
+        if (!isContextStillTarget(epoch, targetPlanId)) return null
+        setBanner({
+          type: 'error',
+          title: 'Failed to approve Cold Wave proposal',
+          message: formatApiError(err),
+        })
+        if (err instanceof ApiError && err.isConflict) {
+          void syncPlanAfterConflict(targetPlanId, epoch)
+        }
+        return null
+      } finally {
+        releaseColdWaveLock(lockToken)
+        if (isContextStillTarget(epoch, targetPlanId)) {
+          setBusyAction(null)
+        }
+      }
+    },
+    [
+      plan,
+      pendingColdWaveProposal,
+      acquireColdWaveLock,
+      releaseColdWaveLock,
+      isContextStillTarget,
+      syncPlanAfterConflict,
+    ],
+  )
+
+  const rejectColdWaveProposal = useCallback(
+    async (): Promise<StoredSeatingPlan | null> => {
+      if (!plan) return null
+      if (activePlanTransitionRef.current !== null) {
+        setBanner({
+          type: 'info',
+          title: 'Plan change in progress',
+          message:
+            'Wait for the current plan load or generation to finish before rejecting a Cold Wave proposal.',
+        })
+        return null
+      }
+      const activeProposal =
+        pendingColdWaveProposal ?? plan.pending_cold_wave_proposal ?? null
+      if (!activeProposal) {
+        setBanner({
+          type: 'warning',
+          title: 'No pending Cold Wave proposal',
+          message: 'There is no pending Cold Wave proposal to reject.',
+        })
+        return null
+      }
+      const targetPlanId = plan.plan_id
+      const epoch = planEpochRef.current
+      const lockToken = acquireColdWaveLock('reject', epoch, targetPlanId)
+      if (lockToken === null) return null
+      setBusyAction('cold-wave-reject')
+      setBanner(null)
+      try {
+        const payload: ColdWaveDecisionRequest = {
+          proposal_id: activeProposal.proposal_id,
+          expected_version: plan.version,
+          expected_revision: plan.revision ?? 1,
+        }
+        const updated = await apiClient.rejectColdWaveProposal(
+          targetPlanId,
+          payload,
+        )
+        if (!isContextStillTarget(epoch, targetPlanId)) return null
+        if (updated.plan_id !== targetPlanId) return null
+
+        latestPlanRef.current = updated
+        setPlan(updated)
+        setVenue(updated.venue)
+        setPendingColdWaveProposal(updated.pending_cold_wave_proposal ?? null)
+        setLastColdWaveProposalResponse(null)
+        const rejectedRevisionLabel =
+          updated.revision !== undefined ? `r${updated.revision}` : 'r—'
+        setBanner({
+          type: 'info',
+          title: 'Cold Wave proposal rejected',
+          message: `Proposal ${activeProposal.proposal_id} cleared (${rejectedRevisionLabel}). Active seating v${updated.version} and venue zones remain unchanged.`,
+        })
+        return updated
+      } catch (err) {
+        if (!isContextStillTarget(epoch, targetPlanId)) return null
+        setBanner({
+          type: 'error',
+          title: 'Failed to reject Cold Wave proposal',
+          message: formatApiError(err),
+        })
+        if (err instanceof ApiError && err.isConflict) {
+          void syncPlanAfterConflict(targetPlanId, epoch)
+        }
+        return null
+      } finally {
+        releaseColdWaveLock(lockToken)
+        if (isContextStillTarget(epoch, targetPlanId)) {
+          setBusyAction(null)
+        }
+      }
+    },
+    [
+      plan,
+      pendingColdWaveProposal,
+      acquireColdWaveLock,
+      releaseColdWaveLock,
+      isContextStillTarget,
+      syncPlanAfterConflict,
+    ],
   )
 
   const value = useMemo<SeatingContextValue>(
@@ -818,11 +1948,16 @@ export function SeatingProvider({ children }: { children: ReactNode }) {
       lastOptimizationResult,
       lastReoptimizationResult,
       baselineComparison,
+      pendingColdWaveProposal,
+      lastColdWaveProposalResponse,
       isDemoEvent,
       busyAction,
+      isPlanTransitioning,
+      persistedPlanId,
       banner,
       clearBanner,
       setBanner,
+      clearColdWaveDiagnostics,
       loadSampleDemo,
       loadPlanById,
       resetWorkspace,
@@ -834,6 +1969,10 @@ export function SeatingProvider({ children }: { children: ReactNode }) {
       stageRsvpChanges,
       clearStagedRsvpChanges,
       runReoptimization,
+      proposeColdWave,
+      refreshPendingColdWaveProposal,
+      approveColdWaveProposal,
+      rejectColdWaveProposal,
     }),
     [
       activePage,
@@ -847,10 +1986,15 @@ export function SeatingProvider({ children }: { children: ReactNode }) {
       lastOptimizationResult,
       lastReoptimizationResult,
       baselineComparison,
+      pendingColdWaveProposal,
+      lastColdWaveProposalResponse,
       isDemoEvent,
       busyAction,
+      isPlanTransitioning,
+      persistedPlanId,
       banner,
       clearBanner,
+      clearColdWaveDiagnostics,
       loadSampleDemo,
       loadPlanById,
       resetWorkspace,
@@ -862,6 +2006,10 @@ export function SeatingProvider({ children }: { children: ReactNode }) {
       stageRsvpChanges,
       clearStagedRsvpChanges,
       runReoptimization,
+      proposeColdWave,
+      refreshPendingColdWaveProposal,
+      approveColdWaveProposal,
+      rejectColdWaveProposal,
     ],
   )
 

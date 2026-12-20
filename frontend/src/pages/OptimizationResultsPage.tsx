@@ -14,11 +14,16 @@ export function OptimizationResultsPage() {
     venue,
     guests,
     plan,
+    pendingColdWaveProposal,
     lastOptimizationResult,
     busyAction,
     generateSeatingPlan,
     setActivePage,
   } = useSeating()
+
+  const activePendingProposal = plan
+    ? (pendingColdWaveProposal ?? plan.pending_cold_wave_proposal ?? null)
+    : null
 
   const report =
     lastOptimizationResult?.validation_report ?? plan?.validation_report ?? null
@@ -135,14 +140,37 @@ export function OptimizationResultsPage() {
 
           <button
             type="button"
-            disabled={busyAction !== null}
+            disabled={busyAction !== null || activePendingProposal !== null}
             onClick={() => void generateSeatingPlan()}
-            className="inline-flex items-center gap-2 rounded-xl bg-[#6B1D2F] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#4F1321] disabled:opacity-60 shrink-0 self-start lg:self-auto"
+            className="inline-flex items-center gap-2 rounded-xl bg-[#6B1D2F] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#4F1321] disabled:opacity-60 disabled:cursor-not-allowed shrink-0 self-start lg:self-auto"
           >
             <Sparkles className="h-4 w-4" />
             Re-run Optimizer
           </button>
         </div>
+        {activePendingProposal && plan && (
+          <div
+            data-testid="results-pending-cold-wave-notice"
+            className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-950"
+          >
+            <span>
+              Re-running the optimizer is locked while Cold Wave proposal{' '}
+              <span className="font-mono font-semibold">
+                {activePendingProposal.proposal_id}
+              </span>{' '}
+              is pending on plan{' '}
+              <span className="font-mono font-semibold">{plan.plan_id}</span>.
+              Approve or reject it before generating a new plan.
+            </span>
+            <button
+              type="button"
+              onClick={() => setActivePage('cold-wave')}
+              className="rounded-lg border border-amber-400 bg-white px-3 py-1.5 font-semibold text-amber-950 hover:bg-amber-100"
+            >
+              Open Cold Wave Mode
+            </button>
+          </div>
+        )}
       </section>
 
       {/* Solver & Validation Metrics */}

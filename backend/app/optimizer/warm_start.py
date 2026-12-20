@@ -17,6 +17,7 @@ def build_warm_start_hints(
     incompat_pairs: List[Tuple[str, str]],
     weights: ObjectiveWeights = DEFAULT_WEIGHTS,
     preferred_existing_assignments: Optional[Dict[str, str]] = None,
+    excluded_table_ids: Optional[Set[str]] = None,
 ) -> Dict[str, str]:
     """
     Build a fast greedy seating hint dictionary (guest_id -> table_id).
@@ -36,11 +37,12 @@ def build_warm_start_hints(
         incompat_adj[v].add(u)
 
     default_wc = venue.default_max_wheelchairs_per_accessible_table
+    excluded = excluded_table_ids or set()
 
     # 1. Place explicitly pinned guests first
     for g in guests:
         pin = g.preferences.pinned_table_id
-        if pin is not None and pin in table_map:
+        if pin is not None and pin in table_map and pin not in excluded:
             hints[g.guest_id] = pin
             occ[pin] += 1
             if g.wheelchair_required:
@@ -53,7 +55,7 @@ def build_warm_start_hints(
             if g.guest_id in hints:
                 continue
             prev_tid = preferred_existing_assignments.get(g.guest_id)
-            if prev_tid is None or prev_tid not in table_map:
+            if prev_tid is None or prev_tid not in table_map or prev_tid in excluded:
                 continue
             tbl = table_map[prev_tid]
             if occ[prev_tid] >= tbl.capacity:
@@ -111,6 +113,8 @@ def build_warm_start_hints(
         return s
 
     def _can_seat_guest(g: Guest, tbl: Table) -> bool:
+        if tbl.table_id in excluded:
+            return False
         if occ[tbl.table_id] >= tbl.capacity:
             return False
         if g.wheelchair_required:
@@ -134,6 +138,8 @@ def build_warm_start_hints(
         if not has_internal_conflict:
             best_score = -(10**9)
             for tbl in venue.tables:
+                if tbl.table_id in excluded:
+                    continue
                 if occ[tbl.table_id] + len(pod) > tbl.capacity:
                     continue
                 if need_wc > 0:

@@ -28,9 +28,17 @@ class ObjectiveWeights:
 
     # Minimal-perturbation tiered churn weights (Stage 1 lexicographic minimization)
     move_weight_vip: int = 30
+    move_weight_comfort_protected: int = 20
     move_weight_elderly: int = 15
     move_weight_standard: int = 10
     move_weight_updated_guest: int = 1
+
+    # Cold Wave Stage 4 comfort preference weights (strictly below Priority 1-3 locks)
+    cold_sensitive_degraded_heat_penalty: int = -60
+    prefers_sheltered_degraded_penalty: int = -15
+    prefers_sheltered_exposed_penalty: int = -30
+    prefers_sheltered_heater_failure_exposed_penalty: int = -45
+    unprotected_exposed_fallback_penalty: int = -50
 
 
 DEFAULT_WEIGHTS = ObjectiveWeights()

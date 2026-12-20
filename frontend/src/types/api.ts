@@ -4,6 +4,25 @@ export type ZoneType =
   | 'cold_draught'
   | 'vip_stage'
 
+export type ZoneOperationalState =
+  | 'NORMAL'
+  | 'REDUCED_HEATING'
+  | 'HEATER_FAILURE'
+  | 'UNAVAILABLE'
+
+export type ComfortRequirement =
+  | 'REQUIRES_WARM'
+  | 'COLD_SENSITIVE'
+  | 'PREFERS_SHELTERED'
+  | 'STANDARD'
+
+export interface VenueZone {
+  zone_id: string
+  name: string
+  thermal_classification: ZoneType
+  operational_state: ZoneOperationalState
+}
+
 export type ValidationStatus =
   | 'VALID'
   | 'VALID_WITH_SOFT_VIOLATIONS'
@@ -33,6 +52,8 @@ export interface Guest {
   elderly: boolean
   wheelchair_required: boolean
   family_group_id?: string | null
+  companion_group_id?: string | null
+  comfort_requirement?: ComfortRequirement
   incompatible_guest_ids: string[]
   vip: boolean
   preferences: SeatingPreference
@@ -43,6 +64,7 @@ export interface Table {
   label?: string | null
   capacity: number
   zone: ZoneType
+  zone_id?: string | null
   wheelchair_accessible: boolean
   max_wheelchairs?: number | null
   has_heating_shelter: boolean
@@ -52,6 +74,7 @@ export interface Table {
 export interface Venue {
   venue_id: string
   name: string
+  zones?: VenueZone[]
   tables: Table[]
   default_max_wheelchairs_per_accessible_table: number
   notes?: string | null
@@ -154,6 +177,8 @@ export interface GuestPreferenceUpdate {
   elderly?: boolean
   wheelchair_required?: boolean
   family_group_id?: string | null
+  companion_group_id?: string | null
+  comfort_requirement?: ComfortRequirement
   incompatible_guest_ids?: string[]
   vip?: boolean
   preferences?: SeatingPreference
@@ -165,15 +190,101 @@ export interface RsvpChangeRequest {
   update_guests: GuestPreferenceUpdate[]
 }
 
+export interface ReoptimizePlanRequest {
+  rsvp_changes?: RsvpChangeRequest
+  minimize_movement?: boolean
+  expected_revision?: number
+  time_limit_seconds?: number
+  num_workers?: number
+}
+
+export interface PinOverrideRecord {
+  guest_id: string
+  guest_name: string
+  pinned_table_id: string
+  assigned_table_id: string
+  reason: string
+}
+
+export interface UnprotectedGuestRecord {
+  guest_id: string
+  guest_name: string
+  comfort_requirement: ComfortRequirement
+  assigned_table_id: string
+  assigned_zone_id: string
+  thermal_classification: ZoneType
+  zone_operational_state: ZoneOperationalState
+}
+
+export interface ColdWaveProposal {
+  proposal_id: string
+  plan_id: string
+  base_version: number
+  base_revision: number
+  target_zone_id: string
+  target_operational_state: ZoneOperationalState
+  previous_zones: VenueZone[]
+  proposed_zones: VenueZone[]
+  allow_pin_override: boolean
+  proposed_assignments: SeatingAssignment[]
+  proposed_table_summaries: TableSummary[]
+  proposed_validation_report: PlanValidationReport
+  solver_status: string
+  is_optimal_proven: boolean
+  stage_statuses: Record<string, string>
+  unprotected_count: number
+  requires_warm_unprotected_count: number
+  cold_sensitive_unprotected_count: number
+  pin_override_count: number
+  weighted_movement_cost?: number | null
+  comfort_objective_value?: number | null
+  solve_duration_ms: number
+  unprotected_guests: UnprotectedGuestRecord[]
+  overridden_pins: PinOverrideRecord[]
+  diagnostics: string[]
+  created_at: string
+}
+
+export interface ColdWaveProposeRequest {
+  zone_id: string
+  operational_state: ZoneOperationalState
+  expected_revision?: number
+  allow_pin_override?: boolean
+  time_limit_seconds?: number
+  num_workers?: number
+}
+
+export interface ColdWaveProposalResponse {
+  plan_id: string
+  proposal_created: boolean
+  current_version: number
+  current_revision: number
+  solver_status: string
+  validation_status: ValidationStatus
+  is_optimal_proven: boolean
+  stage_statuses: Record<string, string>
+  proposal?: ColdWaveProposal | null
+  diagnostics: string[]
+}
+
+export interface ColdWaveDecisionRequest {
+  proposal_id: string
+  expected_version?: number
+  expected_revision?: number
+}
+
 export interface StoredSeatingPlan {
   plan_id: string
+  owner_id?: string | null
   version: number
+  revision?: number
   venue: Venue
   active_guests: Guest[]
   assignments: SeatingAssignment[]
   table_summaries: TableSummary[]
   validation_report: PlanValidationReport
   pending_rsvp_changes?: RsvpChangeRequest | null
+  pending_cold_wave_proposal?: ColdWaveProposal | null
   created_at: string
   updated_at: string
 }
@@ -181,6 +292,7 @@ export interface StoredSeatingPlan {
 export interface RsvpStageResponse {
   plan_id: string
   current_version: number
+  current_revision?: number
   staged_changes: RsvpChangeRequest
   projected_active_guests: number
   added_count: number
@@ -246,6 +358,7 @@ export interface CsvImportResponse {
 export interface PlanExportResponse {
   plan_id: string
   version: number
+  revision?: number
   format: 'csv' | 'json'
   s3_bucket: string
   s3_key: string

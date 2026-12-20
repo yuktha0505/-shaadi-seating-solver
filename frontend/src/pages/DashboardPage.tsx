@@ -1,25 +1,36 @@
 import {
   Accessibility,
+  AlertTriangle,
   Armchair,
   Building2,
   FileSpreadsheet,
   Flame,
   FolderOpen,
   GitCompareArrows,
+  Layers,
   RotateCcw,
+  Snowflake,
   Sparkles,
   Users,
 } from 'lucide-react'
-import { useState, type FormEvent } from 'react'
-import { ValidationStatusBadge } from '../components/ZoneBadge'
+import { useMemo, useState, type FormEvent } from 'react'
+import {
+  OperationalStateBadge,
+  ValidationStatusBadge,
+  ZoneBadge,
+} from '../components/ZoneBadge'
+import { useOptionalAuth } from '../context/AuthContext'
 import { useSeating } from '../context/SeatingContext'
+import { normalizeZoneId, resolveVenueZones } from '../utils/physicalZones'
 
 export function DashboardPage() {
+  const { authEnabled } = useOptionalAuth()
   const {
     venue,
     guests,
     plan,
     venueValidation,
+    pendingColdWaveProposal,
     isDemoEvent,
     busyAction,
     loadSampleDemo,
@@ -28,6 +39,10 @@ export function DashboardPage() {
     resetWorkspace,
     setActivePage,
   } = useSeating()
+
+  const activePendingProposal = plan
+    ? (pendingColdWaveProposal ?? plan.pending_cold_wave_proposal ?? null)
+    : null
 
   const [planIdInput, setPlanIdInput] = useState('')
   const [customPlanId, setCustomPlanId] = useState('')
@@ -42,17 +57,24 @@ export function DashboardPage() {
   const wheelchairCount = guests.filter((g) => g.wheelchair_required).length
   const vipCount = guests.filter((g) => g.vip).length
 
-  const totalTables = venueValidation?.metrics.table_count ?? venue?.tables.length ?? 0
+  const zoneResolution = useMemo(
+    () => (venue ? resolveVenueZones(venue) : null),
+    [venue],
+  )
+  const capacitySummary = zoneResolution?.capacitySummary
+
+  const totalTables =
+    venueValidation?.metrics.table_count ?? venue?.tables.length ?? 0
   const totalCapacity =
     venueValidation?.metrics.total_capacity ??
-    venue?.tables.reduce((acc, t) => acc + t.capacity, 0) ??
+    capacitySummary?.structuralTotalCapacity ??
     0
-  const warmShelteredSeats =
+  const structuralWarmShelteredSeats =
     venueValidation?.metrics.warm_sheltered_seats ??
-    venue?.tables
-      .filter((t) => t.has_heating_shelter && !t.draught_exposed)
-      .reduce((acc, t) => acc + t.capacity, 0) ??
+    capacitySummary?.structuralWarmCapacity ??
     0
+  const fullyProtectiveWarmSeats =
+    capacitySummary?.fullyProtectiveWarmCapacity ?? structuralWarmShelteredSeats
   const accessibleSlots =
     venueValidation?.metrics.accessible_wheelchair_slots ?? 0
 
@@ -192,7 +214,8 @@ export function DashboardPage() {
               />
               {plan && (
                 <span className="rounded-full border border-[#E2D7C5] bg-[#FAF7F2] px-2.5 py-0.5 text-xs font-mono text-[#635854]">
-                  Plan {plan.plan_id} · v{plan.version}
+                  Plan {plan.plan_id} · v{plan.version} ·{' '}
+                  {plan.revision !== undefined ? `r${plan.revision}` : 'r—'}
                 </span>
               )}
             </div>
@@ -208,18 +231,22 @@ export function DashboardPage() {
           <div className="flex flex-wrap items-center gap-2.5">
             {!plan && (
               <div className="flex items-center gap-2">
-                <input
-                  type="text"
-                  value={customPlanId}
-                  onChange={(e) => setCustomPlanId(e.target.value)}
-                  placeholder="Optional plan ID"
-                  aria-label="Optional plan ID"
-                  className="w-36 rounded-xl border border-[#E2D7C5] bg-[#FAF7F2] px-3 py-2 text-xs focus:border-[#6B1D2F] focus:outline-none"
-                />
+                {!authEnabled && (
+                  <input
+                    type="text"
+                    value={customPlanId}
+                    onChange={(e) => setCustomPlanId(e.target.value)}
+                    placeholder="Optional plan ID"
+                    aria-label="Optional plan ID"
+                    className="w-36 rounded-xl border border-[#E2D7C5] bg-[#FAF7F2] px-3 py-2 text-xs focus:border-[#6B1D2F] focus:outline-none"
+                  />
+                )}
                 <button
                   type="button"
                   disabled={busyAction !== null}
-                  onClick={() => void generateSeatingPlan(customPlanId)}
+                  onClick={() =>
+                    void generateSeatingPlan(authEnabled ? undefined : customPlanId)
+                  }
                   className="inline-flex items-center gap-2 rounded-xl bg-[#6B1D2F] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#4F1321] disabled:opacity-60"
                 >
                   <Sparkles className="h-4 w-4" />
@@ -250,6 +277,57 @@ export function DashboardPage() {
           </div>
         </div>
       </section>
+
+      {/* Pending Cold Wave Proposal Summary */}
+      {plan && activePendingProposal && (
+        <section
+          data-testid="dashboard-pending-cold-wave-card"
+          className="rounded-2xl border border-amber-300 bg-amber-50/70 p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4"
+        >
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <Snowflake className="h-4 w-4 text-amber-800" />
+              <p className="text-sm font-bold text-[#241E1C]">
+                Pending Cold Wave Proposal (Awaiting Review)
+              </p>
+              <OperationalStateBadge
+                state={activePendingProposal.target_operational_state}
+                compact
+              />
+            </div>
+            <p className="text-xs text-[#635854]">
+              Target zone:{' '}
+              <span className="font-semibold text-[#241E1C]">
+                {zoneResolution?.zoneById.get(
+                  normalizeZoneId(activePendingProposal.target_zone_id) ?? '',
+                )?.name ?? activePendingProposal.target_zone_id}
+              </span>{' '}
+              (<span className="font-mono">{activePendingProposal.target_zone_id}</span>) · Proposal{' '}
+              <span className="font-mono">{activePendingProposal.proposal_id}</span>{' '}
+              · Created {activePendingProposal.created_at}
+            </p>
+            <p className="text-xs text-amber-950">
+              Solver: {activePendingProposal.solver_status} · Unprotected:{' '}
+              {activePendingProposal.unprotected_count} (REQUIRES_WARM:{' '}
+              {activePendingProposal.requires_warm_unprotected_count},
+              COLD_SENSITIVE:{' '}
+              {activePendingProposal.cold_sensitive_unprotected_count}) · Pin
+              overrides: {activePendingProposal.pin_override_count}. Active
+              seating v{plan.version} ·{' '}
+              {plan.revision !== undefined ? `r${plan.revision}` : 'r—'} remains
+              unchanged until approved.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setActivePage('cold-wave')}
+            className="inline-flex items-center gap-2 rounded-xl bg-[#6B1D2F] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#4F1321] shrink-0"
+          >
+            <Snowflake className="h-4 w-4" />
+            Review Cold Wave Proposal
+          </button>
+        </section>
+      )}
 
       {/* Pending RSVP Banner */}
       {plan && totalPending > 0 && (
@@ -302,30 +380,57 @@ export function DashboardPage() {
             </span>
           </p>
           <p className="mt-1 text-xs text-[#635854]">
-            Across {totalTables} venue tables (
+            Across {totalTables} tables ·{' '}
+            {zoneResolution?.groups.length ?? 0} physical zones (
             {totalCapacity > 0
               ? `${Math.round((guests.length / totalCapacity) * 100)}%`
               : '0%'}{' '}
             utilized)
           </p>
+          {capacitySummary && capacitySummary.unavailableTotalCapacity > 0 && (
+            <p className="mt-1 text-[11px] font-medium text-red-800">
+              Unavailable capacity: {capacitySummary.unavailableTotalCapacity}{' '}
+              seats ({capacitySummary.operationalUsableCapacity} usable)
+            </p>
+          )}
         </div>
 
         <div className="rounded-2xl border border-[#E2D7C5] bg-white p-5">
           <div className="flex items-center justify-between text-xs font-semibold uppercase tracking-wide text-[#635854]">
-            <span>Elderly vs Warm Seating</span>
+            <span>Warm Capacity Status</span>
             <Flame className="h-4 w-4 text-amber-700" />
           </div>
           <p className="mt-2 text-3xl font-bold tabular-nums text-[#241E1C]">
-            {elderlyCount}{' '}
+            {fullyProtectiveWarmSeats}{' '}
             <span className="text-base font-normal text-[#635854]">
-              / {warmShelteredSeats} warm seats
+              NORMAL warm seats
             </span>
           </p>
           <p className="mt-1 text-xs text-[#635854]">
-            {elderlyCount <= warmShelteredSeats
-              ? 'Sufficient heated & sheltered seats'
-              : 'Warm seating tighter than elderly demand'}
+            Structural warm/sheltered capacity: {structuralWarmShelteredSeats}{' '}
+            seats · Elderly guests: {elderlyCount}
           </p>
+          {capacitySummary &&
+            (capacitySummary.reducedHeatingTotalCapacity > 0 ||
+              capacitySummary.heaterFailureTotalCapacity > 0 ||
+              capacitySummary.unavailableWarmCapacity > 0) && (
+              <p className="mt-1 text-[11px] text-amber-900">
+                {capacitySummary.reducedHeatingTotalCapacity > 0
+                  ? `Reduced heating: ${capacitySummary.reducedHeatingTotalCapacity} seats. `
+                  : ''}
+                {capacitySummary.heaterFailureTotalCapacity > 0
+                  ? `Heater failure: ${capacitySummary.heaterFailureTotalCapacity} seats. `
+                  : ''}
+                {capacitySummary.unavailableWarmCapacity > 0
+                  ? `Unavailable warm: ${capacitySummary.unavailableWarmCapacity} seats.`
+                  : ''}
+              </p>
+            )}
+          {capacitySummary && capacitySummary.unresolvedCapacity > 0 && (
+            <p className="mt-1 text-[11px] font-medium text-red-800">
+              Unresolved capacity: {capacitySummary.unresolvedCapacity} seats.
+            </p>
+          )}
         </div>
 
         <div className="rounded-2xl border border-[#E2D7C5] bg-white p-5">
@@ -345,6 +450,70 @@ export function DashboardPage() {
           </p>
         </div>
       </section>
+
+      {/* Physical Zone Status Summary */}
+      {zoneResolution && (
+        <section className="rounded-2xl border border-[#E2D7C5] bg-white p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Layers className="h-4 w-4 text-[#6B1D2F]" />
+              <h3 className="font-serif text-base font-bold text-[#241E1C]">
+                Physical Venue Zones ({zoneResolution.groups.length})
+              </h3>
+              {zoneResolution.isLegacySynthesized && (
+                <span className="rounded-full border border-stone-300 bg-stone-100 px-2 py-0.5 text-[10px] font-medium text-stone-700">
+                  Legacy Synthesized
+                </span>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => setActivePage('venue')}
+              className="text-xs font-semibold text-[#6B1D2F] hover:underline"
+            >
+              Inspect Zone Configuration →
+            </button>
+          </div>
+
+          {zoneResolution.issues.length > 0 && (
+            <div className="rounded-xl border border-red-300 bg-red-50 px-3 py-2 text-xs text-red-900 flex items-center gap-2">
+              <AlertTriangle className="h-4 w-4 text-red-700 shrink-0" />
+              <span>
+                {zoneResolution.issues.length} physical zone reference issue
+                {zoneResolution.issues.length === 1 ? '' : 's'} detected (
+                {zoneResolution.unresolvedTables.length} unresolved table
+                {zoneResolution.unresolvedTables.length === 1 ? '' : 's'}).
+              </span>
+            </div>
+          )}
+
+          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+            {zoneResolution.groups.map(({ zone, tables, totalCapacity: cap }) => (
+              <div
+                key={zone.zone_id}
+                className="rounded-xl border border-[#E2D7C5] bg-[#FAF7F2]/60 p-3.5 space-y-2"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-sm font-semibold text-[#241E1C]">
+                    {zone.name}
+                  </span>
+                  <span className="font-mono text-[11px] text-[#635854]">
+                    {zone.zone_id}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <ZoneBadge zone={zone.thermal_classification} />
+                  <OperationalStateBadge state={zone.operational_state} compact />
+                </div>
+                <p className="text-xs text-[#635854] tabular-nums">
+                  {tables.length} table{tables.length === 1 ? '' : 's'} · {cap}{' '}
+                  seats
+                </p>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
 
       {/* Quick Organizer Actions + Load Another Plan */}
       <div className="grid gap-6 lg:grid-cols-3">

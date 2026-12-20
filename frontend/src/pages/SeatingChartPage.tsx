@@ -1,7 +1,9 @@
 import { GitCompareArrows, Sparkles } from 'lucide-react'
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { SpatialSeatingGrid } from '../components/SpatialSeatingGrid'
+import { OperationalStateBadge } from '../components/ZoneBadge'
 import { useSeating } from '../context/SeatingContext'
+import { resolveVenueZones } from '../utils/physicalZones'
 
 export function SeatingChartPage() {
   const {
@@ -17,6 +19,10 @@ export function SeatingChartPage() {
 
   const movementReport = lastReoptimizationResult?.movement_report ?? null
   const [highlightChanges, setHighlightChanges] = useState(true)
+  const zoneResolution = useMemo(
+    () => (venue ? resolveVenueZones(venue) : null),
+    [venue],
+  )
 
   if (!venue) {
     return (
@@ -76,8 +82,39 @@ export function SeatingChartPage() {
           </h2>
           <p className="text-sm text-[#635854]">
             {venue.name} · {assignments.length} assigned guests across{' '}
-            {venue.tables.length} tables
+            {venue.tables.length} tables in{' '}
+            {zoneResolution?.groups.length ?? 0} physical zone
+            {zoneResolution?.groups.length === 1 ? '' : 's'}
           </p>
+          {zoneResolution &&
+            zoneResolution.groups.some(
+              (g) => g.zone.operational_state !== 'NORMAL',
+            ) && (
+              <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+                <span className="font-semibold text-[#635854]">
+                  Non-normal zones:
+                </span>
+                {zoneResolution.groups
+                  .filter((g) => g.zone.operational_state !== 'NORMAL')
+                  .map(({ zone }) => (
+                    <span
+                      key={zone.zone_id}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2D7C5] bg-[#FAF7F2] px-2 py-0.5"
+                    >
+                      <span className="font-medium text-[#241E1C]">
+                        {zone.name}
+                      </span>
+                      <span className="font-mono text-[11px] text-[#635854]">
+                        ({zone.zone_id})
+                      </span>
+                      <OperationalStateBadge
+                        state={zone.operational_state}
+                        compact
+                      />
+                    </span>
+                  ))}
+              </div>
+            )}
         </div>
 
         <div className="flex flex-wrap items-center gap-3">

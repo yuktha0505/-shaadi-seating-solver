@@ -5,8 +5,10 @@ from __future__ import annotations
 import csv
 import io
 import json
+import urllib.parse
 from typing import Any, Dict, Optional
 
+import boto3
 import pytest
 from botocore.exceptions import ClientError
 from fastapi.testclient import TestClient
@@ -242,3 +244,36 @@ def test_s3_plan_export_csv_json_and_controlled_download(monkeypatch):
         params={"s3_key": "uploads/guests/secret.csv", "mode": "stream"},
     )
     assert r_scope.status_code == 400
+
+
+def test_s3_real_boto3_presigned_url_uses_regional_virtual_host_sigv4(monkeypatch):
+    """Offline regression test: real boto3 S3 client emits regional virtual-hosted SigV4 presigned URLs."""
+    offline_session = boto3.Session(
+        aws_access_key_id="AKIAIOSFODNN7EXAMPLE",
+        aws_secret_access_key="wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+        region_name="ap-south-1",
+    )
+    monkeypatch.setattr(
+        "app.storage.s3_service.create_boto3_session",
+        lambda settings=None: offline_session,
+    )
+
+    bucket = "shaadi-seating-data-test"
+    key = "exports/plan-1/v1/r2_abc_seating.csv"
+    svc = S3StorageService(bucket_name=bucket, presigned_expiry_seconds=300)
+
+    assert svc._client.meta.region_name == "ap-south-1"
+    assert svc._client.meta.config.signature_version == "s3v4"
+    assert svc._client.meta.config.s3 == {"addressing_style": "virtual"}
+
+    url = svc.generate_presigned_download_url(key)
+    parsed = urllib.parse.urlparse(url)
+    query = urllib.parse.parse_qs(parsed.query)
+
+    assert parsed.scheme == "https"
+    assert parsed.netloc == f"{bucket}.s3.ap-south-1.amazonaws.com"
+    assert parsed.netloc != f"{bucket}.s3.amazonaws.com"
+    assert parsed.path == f"/{key}"
+    assert query["X-Amz-Algorithm"] == ["AWS4-HMAC-SHA256"]
+    assert "ap-south-1/s3/aws4_request" in query["X-Amz-Credential"][0]
+    assert query["X-Amz-Expires"] == ["300"]

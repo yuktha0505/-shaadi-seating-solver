@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any, Dict, Optional
 
 import pytest
@@ -10,8 +11,21 @@ from fastapi.testclient import TestClient
 
 from app.main import app
 from app.models.api_schemas import CreatePlanRequest, ReoptimizePlanRequest
-from app.models.domain import Guest, RsvpChangeRequest, Table, Venue, ZoneType
-from app.services.seating_service import create_stored_plan, get_stored_plan, reoptimize_stored_plan
+from app.models.domain import (
+    ComfortRequirement,
+    Guest,
+    GuestPreferenceUpdate,
+    RsvpChangeRequest,
+    Table,
+    Venue,
+    ZoneType,
+)
+from app.services.seating_service import (
+    create_stored_plan,
+    get_stored_plan,
+    reoptimize_stored_plan,
+    stage_rsvp_changes,
+)
 from app.storage.base import (
     InMemoryPlanStore,
     OptimisticConcurrencyError,
@@ -233,3 +247,101 @@ def test_api_returns_409_on_dynamodb_concurrency_conflict_and_inmemory_still_wor
     v1_mem = create_stored_plan(CreatePlanRequest(plan_id="mem-1", venue=venue, guests=guests), store=mem)
     with pytest.raises(OptimisticConcurrencyError):
         mem.save_plan(v1_mem, expected_version=99)
+
+
+def test_dynamodb_preserves_partial_update_model_fields_set_and_explicit_nulls():
+    fake_client = FakeDynamoDBClient()
+    store = DynamoDBPlanStore(table_name="shaadi-seating-plans", dynamodb_client=fake_client)
+    venue = _make_venue()
+    guests = [
+        Guest(
+            guest_id="G1",
+            name="Elder One",
+            elderly=True,
+            vip=True,
+            family_group_id="FAM_1",
+            companion_group_id="COMP_1",
+        ),
+        Guest(
+            guest_id="G2",
+            name="Partner Two",
+            family_group_id="FAM_2",
+            companion_group_id="COMP_1",
+        ),
+        Guest(
+            guest_id="G3",
+            name="Partner Three",
+            family_group_id="FAM_3",
+            companion_group_id="COMP_1",
+        ),
+    ]
+    create_stored_plan(CreatePlanRequest(plan_id="ddb-partial-upd", venue=venue, guests=guests), store=store)
+
+    staged = stage_rsvp_changes(
+        "ddb-partial-upd",
+        RsvpChangeRequest(
+            update_guests=[
+                GuestPreferenceUpdate(
+                    guest_id="G1",
+                    comfort_requirement=ComfortRequirement.REQUIRES_WARM,
+                    family_group_id=None,
+                ),
+                GuestPreferenceUpdate(guest_id="G2", companion_group_id=None),
+            ]
+        ),
+        expected_revision=1,
+        store=store,
+    )
+    assert staged.current_revision == 2
+
+    # Inspect persisted DynamoDB JSON snapshot: unset fields absent, explicit nulls present
+    persisted_payload = json.loads(fake_client.items["ddb-partial-upd"]["plan_json"]["S"])
+    upd_raw = {u["guest_id"]: u for u in persisted_payload["pending_rsvp_changes"]["update_guests"]}
+    assert set(upd_raw["G1"].keys()) == {"guest_id", "comfort_requirement", "family_group_id"}
+    assert upd_raw["G1"]["family_group_id"] is None
+    assert set(upd_raw["G2"].keys()) == {"guest_id", "companion_group_id"}
+    assert upd_raw["G2"]["companion_group_id"] is None
+
+    # Deserialize from DynamoDB and verify model_fields_set fidelity
+    reloaded = get_stored_plan("ddb-partial-upd", store=store)
+    assert reloaded.pending_rsvp_changes is not None
+    upd_models = {u.guest_id: u for u in reloaded.pending_rsvp_changes.update_guests}
+    assert upd_models["G1"].model_fields_set == {"guest_id", "comfort_requirement", "family_group_id"}
+    assert upd_models["G2"].model_fields_set == {"guest_id", "companion_group_id"}
+
+    # Merge retrieved partial updates with a new G3 update, stage again, and reoptimize cleanly
+    staged_next = stage_rsvp_changes(
+        "ddb-partial-upd",
+        RsvpChangeRequest(
+            update_guests=[
+                upd_models["G1"],
+                upd_models["G2"],
+                GuestPreferenceUpdate(
+                    guest_id="G3",
+                    comfort_requirement=ComfortRequirement.PREFERS_SHELTERED,
+                ),
+            ]
+        ),
+        expected_revision=2,
+        store=store,
+    )
+    assert staged_next.current_revision == 3
+
+    reopt = reoptimize_stored_plan(
+        "ddb-partial-upd",
+        ReoptimizePlanRequest(expected_revision=3, minimize_movement=True),
+        store=store,
+    )
+    assert reopt.new_version == 2
+    assert reopt.plan is not None
+    assert reopt.plan.revision == 4
+    by_id = {g.guest_id: g for g in reopt.plan.active_guests}
+    assert by_id["G1"].comfort_requirement == ComfortRequirement.REQUIRES_WARM
+    assert by_id["G1"].family_group_id is None
+    assert by_id["G1"].elderly is True
+    assert by_id["G1"].vip is True
+    assert by_id["G1"].companion_group_id == "COMP_1"
+    assert by_id["G2"].companion_group_id is None
+    assert by_id["G2"].family_group_id == "FAM_2"
+    assert by_id["G3"].comfort_requirement == ComfortRequirement.PREFERS_SHELTERED
+    assert by_id["G3"].companion_group_id == "COMP_1"

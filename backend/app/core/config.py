@@ -2,7 +2,7 @@
 
 from functools import lru_cache
 from typing import List, Optional
-from pydantic import AliasChoices, Field
+from pydantic import AliasChoices, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -44,6 +44,63 @@ class Settings(BaseSettings):
             "http://127.0.0.1:4173",
         ]
     )
+
+    auth_enabled: Optional[bool] = Field(default=None)
+    cognito_region: Optional[str] = Field(default=None)
+    cognito_user_pool_id: Optional[str] = Field(default=None)
+    cognito_app_client_id: Optional[str] = Field(default=None)
+    cognito_jwks_cache_ttl_seconds: int = Field(default=3600, ge=60, le=86400)
+
+    @field_validator("app_env", "storage_backend", "aws_region")
+    @classmethod
+    def _normalize_non_empty(cls, v: str) -> str:
+        cleaned = v.strip()
+        if not cleaned:
+            raise ValueError("Configuration value must not be empty.")
+        return cleaned
+
+    @property
+    def is_local_dev_memory_mode(self) -> bool:
+        """True only for local unauthenticated development with in-memory storage."""
+        return (
+            self.app_env.strip().lower() == "development"
+            and self.storage_backend.strip().lower() == "memory"
+        )
+
+    @property
+    def effective_cognito_region(self) -> str:
+        return (self.cognito_region or self.aws_region or "").strip()
+
+    @property
+    def is_auth_active(self) -> bool:
+        """
+        Fail-closed authentication mode resolver.
+        Auth may be disabled ONLY when APP_ENV=development AND STORAGE_BACKEND=memory.
+        """
+        if self.is_local_dev_memory_mode:
+            return bool(self.auth_enabled)
+        if self.auth_enabled is False:
+            raise RuntimeError(
+                "AUTH_ENABLED=false is forbidden outside APP_ENV=development with STORAGE_BACKEND=memory."
+            )
+        return True
+
+    def validate_auth_configuration(self) -> None:
+        """Ensure authentication mode and Cognito parameters fail closed when required."""
+        if not self.is_auth_active:
+            return
+        missing: List[str] = []
+        if not self.effective_cognito_region:
+            missing.append("COGNITO_REGION / AWS_REGION")
+        if not (self.cognito_user_pool_id or "").strip():
+            missing.append("COGNITO_USER_POOL_ID")
+        if not (self.cognito_app_client_id or "").strip():
+            missing.append("COGNITO_APP_CLIENT_ID")
+        if missing:
+            raise RuntimeError(
+                "Authentication is enabled or required, but missing Cognito configuration: "
+                + ", ".join(missing)
+            )
 
 
 @lru_cache(maxsize=1)

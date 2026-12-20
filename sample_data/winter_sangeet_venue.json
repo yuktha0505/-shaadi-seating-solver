@@ -3,13 +3,46 @@
     "venue_id": "jaipur-winter-sangeet-2026",
     "name": "Rajputana Lawn Heated Shamiyana — Sangeet Dinner",
     "default_max_wheelchairs_per_accessible_table": 2,
-    "notes": "December evening outdoor heated shamiyana (7C outside). Tables T1-T3 are near propane patio heaters and stage; T6 sits near the North entrance flap.",
+    "notes": "December evening outdoor heated shamiyana (7C outside). Physical zones Z_VIP_STAGE (T1), Z_HEATER_2 (T2), and Z_HEATER_3 (T3) have independent patio heater controls; T6 sits near the North entrance flap.",
+    "zones": [
+      {
+        "zone_id": "Z_VIP_STAGE",
+        "name": "Stage VIP Pavilion",
+        "thermal_classification": "vip_stage",
+        "operational_state": "NORMAL"
+      },
+      {
+        "zone_id": "Z_HEATER_2",
+        "name": "Heater Canopy Wing 2",
+        "thermal_classification": "warm_heated",
+        "operational_state": "NORMAL"
+      },
+      {
+        "zone_id": "Z_HEATER_3",
+        "name": "Heater Canopy Wing 3",
+        "thermal_classification": "warm_heated",
+        "operational_state": "NORMAL"
+      },
+      {
+        "zone_id": "Z_CENTRAL_HALL",
+        "name": "Central Shamiyana Hall",
+        "thermal_classification": "sheltered_neutral",
+        "operational_state": "NORMAL"
+      },
+      {
+        "zone_id": "Z_NORTH_FLAP",
+        "name": "North Entrance Perimeter",
+        "thermal_classification": "cold_draught",
+        "operational_state": "NORMAL"
+      }
+    ],
     "tables": [
       {
         "table_id": "T1",
         "label": "Stage VIP Warm 1",
         "capacity": 8,
         "zone": "vip_stage",
+        "zone_id": "Z_VIP_STAGE",
         "wheelchair_accessible": true,
         "max_wheelchairs": 2,
         "has_heating_shelter": true,
@@ -20,6 +53,7 @@
         "label": "Heater Canopy 2",
         "capacity": 10,
         "zone": "warm_heated",
+        "zone_id": "Z_HEATER_2",
         "wheelchair_accessible": true,
         "max_wheelchairs": 2,
         "has_heating_shelter": true,
@@ -30,6 +64,7 @@
         "label": "Heater Canopy 3",
         "capacity": 10,
         "zone": "warm_heated",
+        "zone_id": "Z_HEATER_3",
         "wheelchair_accessible": false,
         "has_heating_shelter": true,
         "draught_exposed": false
@@ -39,6 +74,7 @@
         "label": "Central Shamiyana 4",
         "capacity": 10,
         "zone": "sheltered_neutral",
+        "zone_id": "Z_CENTRAL_HALL",
         "wheelchair_accessible": true,
         "max_wheelchairs": 2,
         "has_heating_shelter": false,
@@ -49,6 +85,7 @@
         "label": "Central Shamiyana 5",
         "capacity": 10,
         "zone": "sheltered_neutral",
+        "zone_id": "Z_CENTRAL_HALL",
         "wheelchair_accessible": false,
         "has_heating_shelter": false,
         "draught_exposed": false
@@ -58,6 +95,7 @@
         "label": "North Entrance Flap 6",
         "capacity": 8,
         "zone": "cold_draught",
+        "zone_id": "Z_NORTH_FLAP",
         "wheelchair_accessible": false,
         "has_heating_shelter": false,
         "draught_exposed": true

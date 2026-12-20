@@ -16,6 +16,7 @@ logger = logging.getLogger(__name__)
 def create_app() -> FastAPI:
     """Construct and configure the FastAPI application."""
     settings = get_settings()
+    settings.validate_auth_configuration()
     configure_logging(settings.log_level)
 
     app = FastAPI(

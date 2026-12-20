@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from typing import Dict, List, Literal, Optional
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.models.domain import (
+    ColdWaveProposal,
     Guest,
     OptimizationResult,
     PlanValidationReport,
@@ -13,7 +14,9 @@ from app.models.domain import (
     RsvpChangeRequest,
     SeatingAssignment,
     StoredSeatingPlan,
+    ValidationStatus,
     Venue,
+    ZoneOperationalState,
 )
 
 
@@ -102,6 +105,7 @@ class RsvpStageResponse(BaseModel):
 
     plan_id: str
     current_version: int
+    current_revision: int = 1
     staged_changes: RsvpChangeRequest
     projected_active_guests: int
     added_count: int
@@ -119,6 +123,7 @@ class ReoptimizePlanRequest(BaseModel):
 
     rsvp_changes: Optional[RsvpChangeRequest] = None
     minimize_movement: bool = True
+    expected_revision: Optional[int] = Field(default=None, ge=1)
     time_limit_seconds: Optional[float] = Field(default=None, gt=0.01, le=60.0)
     num_workers: Optional[int] = Field(default=None, ge=1, le=16)
 
@@ -173,6 +178,7 @@ class ExportPlanResponse(BaseModel):
 
     plan_id: str
     version: int
+    revision: int = 1
     format: Literal["csv", "json"]
     s3_bucket: str
     s3_key: str
@@ -190,3 +196,59 @@ class PresignedDownloadResponse(BaseModel):
     s3_key: str
     presigned_url: str
     expires_in_seconds: int
+
+
+class ColdWaveProposeRequest(BaseModel):
+    """Request payload to generate a pending Cold Wave incident proposal without altering active seating."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    zone_id: str = Field(..., min_length=1)
+    operational_state: ZoneOperationalState
+    expected_revision: Optional[int] = Field(default=None, ge=1)
+    allow_pin_override: bool = True
+    time_limit_seconds: Optional[float] = Field(default=None, gt=0.01, le=60.0)
+    num_workers: Optional[int] = Field(default=None, ge=1, le=16)
+
+    @field_validator("zone_id")
+    @classmethod
+    def validate_zone_id_non_blank(cls, v: str) -> str:
+        cleaned = v.strip()
+        if not cleaned:
+            raise ValueError("zone_id must be a non-empty string.")
+        return cleaned
+
+
+class ColdWaveProposalResponse(BaseModel):
+    """Result of Cold Wave incident proposal generation (persisted only when hard-valid)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    plan_id: str
+    proposal_created: bool
+    current_version: int
+    current_revision: int
+    solver_status: str
+    validation_status: ValidationStatus
+    is_optimal_proven: bool
+    stage_statuses: Dict[str, str] = Field(default_factory=dict)
+    proposal: Optional[ColdWaveProposal] = None
+    diagnostics: List[str] = Field(default_factory=list)
+
+
+class ColdWaveDecisionRequest(BaseModel):
+    """Request payload to atomically approve or reject the active pending Cold Wave proposal."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    proposal_id: str = Field(..., min_length=1)
+    expected_version: Optional[int] = Field(default=None, ge=1)
+    expected_revision: Optional[int] = Field(default=None, ge=1)
+
+    @field_validator("proposal_id")
+    @classmethod
+    def validate_proposal_id_non_blank(cls, v: str) -> str:
+        cleaned = v.strip()
+        if not cleaned:
+            raise ValueError("proposal_id must be a non-empty string.")
+        return cleaned

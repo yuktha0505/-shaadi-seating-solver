@@ -5,17 +5,21 @@ import {
   Edit3,
   FileSpreadsheet,
   HeartHandshake,
+  Lock,
   Plus,
   Search,
+  Snowflake,
   Sparkles,
   Trash2,
   Upload,
+  Users,
   X,
 } from 'lucide-react'
 import { useMemo, useState, type ChangeEvent, type FormEvent } from 'react'
 import { apiClient, ApiError } from '../api/client'
 import { useSeating } from '../context/SeatingContext'
 import type {
+  ComfortRequirement,
   CsvImportResponse,
   CsvUploadResponse,
   Guest,
@@ -29,6 +33,40 @@ const ZONE_OPTIONS: { value: ZoneType; label: string }[] = [
   { value: 'cold_draught', label: 'Cold / Draught' },
 ]
 
+const COMFORT_OPTIONS: {
+  value: ComfortRequirement
+  label: string
+  badgeLabel: string
+  badgeClass: string
+}[] = [
+  {
+    value: 'STANDARD',
+    label: 'Standard (Default — no special winter rule)',
+    badgeLabel: 'Standard Comfort',
+    badgeClass: 'bg-stone-100 border-stone-300 text-stone-700',
+  },
+  {
+    value: 'PREFERS_SHELTERED',
+    label: 'Prefers Sheltered (Avoid cold/draught perimeter)',
+    badgeLabel: 'Prefers Sheltered',
+    badgeClass: 'bg-sky-50 border-sky-300 text-sky-900',
+  },
+  {
+    value: 'COLD_SENSITIVE',
+    label: 'Cold Sensitive (Requires normal heated/sheltered wing)',
+    badgeLabel: 'Cold Sensitive',
+    badgeClass: 'bg-amber-50 border-amber-300 text-amber-900',
+  },
+  {
+    value: 'REQUIRES_WARM',
+    label: 'Requires Warm (Strict warm-zone protection)',
+    badgeLabel: 'Requires Warm',
+    badgeClass: 'bg-orange-50 border-orange-300 text-orange-950',
+  },
+]
+
+const COMFORT_BY_VALUE = new Map(COMFORT_OPTIONS.map((o) => [o.value, o]))
+
 function emptyGuestForm(): Guest {
   return {
     guest_id: '',
@@ -36,6 +74,8 @@ function emptyGuestForm(): Guest {
     elderly: false,
     wheelchair_required: false,
     family_group_id: '',
+    companion_group_id: '',
+    comfort_requirement: 'STANDARD',
     incompatible_guest_ids: [],
     vip: false,
     preferences: {
@@ -53,13 +93,26 @@ export function GuestManagementPage() {
     venue,
     guests,
     plan,
+    pendingColdWaveProposal,
     busyAction,
+    isPlanTransitioning,
+    persistedPlanId,
+    banner,
     saveDraftGuest,
     cancelOrRemoveGuest,
     applyImportedGuests,
     generateSeatingPlan,
     setActivePage,
   } = useSeating()
+
+  const activePendingProposal = plan
+    ? (pendingColdWaveProposal ?? plan.pending_cold_wave_proposal ?? null)
+    : null
+  const isWorkspaceTransitioning =
+    isPlanTransitioning ||
+    busyAction === 'loading-plan' ||
+    busyAction === 'loading-sample' ||
+    busyAction === 'optimizing'
 
   const [search, setSearch] = useState('')
   const [filterTag, setFilterTag] = useState<
@@ -71,6 +124,7 @@ export function GuestManagementPage() {
   const [isEditing, setIsEditing] = useState(false)
   const [formGuest, setFormGuest] = useState<Guest>(emptyGuestForm)
   const [formError, setFormError] = useState<string | null>(null)
+  const [submitAttemptFailed, setSubmitAttemptFailed] = useState(false)
 
   // CSV Import State
   const [csvPanelOpen, setCsvPanelOpen] = useState(false)
@@ -78,6 +132,9 @@ export function GuestManagementPage() {
   const [csvError, setCsvError] = useState<string | null>(null)
   const [csvUploadRes, setCsvUploadRes] = useState<CsvUploadResponse | null>(null)
   const [csvImportRes, setCsvImportRes] = useState<CsvImportResponse | null>(null)
+  const [confirmReplaceMode, setConfirmReplaceMode] = useState<
+    'none' | 'loaded_plan' | 'unresolved_persisted'
+  >('none')
 
   const assignmentMap = useMemo(() => {
     const map = new Map<string, string>()
@@ -125,6 +182,12 @@ export function GuestManagementPage() {
           upd.family_group_id !== undefined
             ? upd.family_group_id
             : g.family_group_id,
+        companion_group_id:
+          upd.companion_group_id !== undefined
+            ? upd.companion_group_id
+            : (g.companion_group_id ?? null),
+        comfort_requirement:
+          upd.comfort_requirement ?? g.comfort_requirement ?? 'STANDARD',
         incompatible_guest_ids:
           upd.incompatible_guest_ids ?? g.incompatible_guest_ids,
         vip: upd.vip ?? g.vip,
@@ -150,7 +213,8 @@ export function GuestManagementPage() {
       return (
         g.name.toLowerCase().includes(q) ||
         g.guest_id.toLowerCase().includes(q) ||
-        (g.family_group_id ?? '').toLowerCase().includes(q)
+        (g.family_group_id ?? '').toLowerCase().includes(q) ||
+        (g.companion_group_id ?? '').toLowerCase().includes(q)
       )
     })
   }, [guests, plan, search, filterTag])
@@ -162,6 +226,7 @@ export function GuestManagementPage() {
       guest_id: `G-${String(guests.length + (plan?.pending_rsvp_changes?.add_guests.length ?? 0) + 1).padStart(3, '0')}`,
     })
     setFormError(null)
+    setSubmitAttemptFailed(false)
     setModalOpen(true)
   }
 
@@ -170,6 +235,8 @@ export function GuestManagementPage() {
     setFormGuest({
       ...guest,
       family_group_id: guest.family_group_id ?? '',
+      companion_group_id: guest.companion_group_id ?? '',
+      comfort_requirement: guest.comfort_requirement ?? 'STANDARD',
       incompatible_guest_ids: [...guest.incompatible_guest_ids],
       preferences: {
         ...guest.preferences,
@@ -177,6 +244,7 @@ export function GuestManagementPage() {
       },
     })
     setFormError(null)
+    setSubmitAttemptFailed(false)
     setModalOpen(true)
   }
 
@@ -209,6 +277,16 @@ export function GuestManagementPage() {
 
   const handleSubmitGuest = async (e: FormEvent) => {
     e.preventDefault()
+    setFormError(null)
+    setSubmitAttemptFailed(false)
+
+    if (activePendingProposal) {
+      setFormError(
+        `Guest mutations are locked while Cold Wave proposal ${activePendingProposal.proposal_id} is pending. Approve or reject it in Cold Wave Mode first.`,
+      )
+      return
+    }
+
     const cleanId = formGuest.guest_id.trim()
     const cleanName = formGuest.name.trim()
     if (!cleanId) {
@@ -236,6 +314,8 @@ export function GuestManagementPage() {
       guest_id: cleanId,
       name: cleanName,
       family_group_id: formGuest.family_group_id?.trim() || null,
+      companion_group_id: formGuest.companion_group_id?.trim() || null,
+      comfort_requirement: formGuest.comfort_requirement ?? 'STANDARD',
       preferences: {
         ...formGuest.preferences,
         pinned_table_id: formGuest.preferences.pinned_table_id || null,
@@ -245,16 +325,26 @@ export function GuestManagementPage() {
     const ok = await saveDraftGuest(payload, isEditing)
     if (ok) {
       setModalOpen(false)
+    } else {
+      setSubmitAttemptFailed(true)
     }
   }
 
   const handleCsvFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
+    if (activePendingProposal) {
+      setCsvError(
+        `CSV upload and import are locked while Cold Wave proposal ${activePendingProposal.proposal_id} is pending. Approve or reject it in Cold Wave Mode first.`,
+      )
+      e.target.value = ''
+      return
+    }
     const file = e.target.files?.[0]
     if (!file) return
     setCsvBusy(true)
     setCsvError(null)
     setCsvUploadRes(null)
     setCsvImportRes(null)
+    setConfirmReplaceMode('none')
     try {
       const uploaded = await apiClient.uploadGuestCsv(file)
       setCsvUploadRes(uploaded)
@@ -275,10 +365,44 @@ export function GuestManagementPage() {
     }
   }
 
-  const handleApplyCsv = async (mode: 'replace_draft' | 'stage_additions') => {
+  const handleApplyCsv = async (
+    mode: 'replace_draft' | 'stage_additions',
+    confirmOptions?: {
+      confirmReplacePlan?: boolean
+      confirmUnresolvedPersistedWorkspace?: boolean
+    },
+  ) => {
     if (!csvImportRes || !csvImportRes.valid) return
-    const ok = await applyImportedGuests(csvImportRes.guests, mode)
+    if (activePendingProposal) {
+      setCsvError(
+        `Draft replacement and RSVP staging are locked while Cold Wave proposal ${activePendingProposal.proposal_id} is pending. Approve or reject it in Cold Wave Mode first.`,
+      )
+      return
+    }
+    if (mode === 'replace_draft') {
+      if (isWorkspaceTransitioning) {
+        return
+      }
+      if (plan && !confirmOptions?.confirmReplacePlan) {
+        setConfirmReplaceMode('loaded_plan')
+        return
+      }
+      if (
+        !plan &&
+        persistedPlanId &&
+        !confirmOptions?.confirmUnresolvedPersistedWorkspace
+      ) {
+        setConfirmReplaceMode('unresolved_persisted')
+        return
+      }
+    }
+    const ok = await applyImportedGuests(
+      csvImportRes.guests,
+      mode,
+      confirmOptions,
+    )
     if (ok) {
+      setConfirmReplaceMode('none')
       setCsvPanelOpen(false)
       setCsvUploadRes(null)
       setCsvImportRes(null)
@@ -293,23 +417,59 @@ export function GuestManagementPage() {
     <div className="space-y-6">
       {/* Header Toolbar */}
       <section className="rounded-2xl border border-[#E2D7C5] bg-white p-6 shadow-xs flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
-        <div>
-          <h2 className="font-serif text-2xl font-bold text-[#241E1C]">
-            Guest Management &amp; RSVP Roster
-          </h2>
-          <p className="mt-1 text-sm text-[#635854]">
+        <div className="space-y-1.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="font-serif text-2xl font-bold text-[#241E1C]">
+              Guest Management &amp; RSVP Roster
+            </h2>
+            {plan && (
+              <span
+                data-testid="guest-plan-status-badge"
+                className="rounded-full border border-[#E2D7C5] bg-[#FAF7F2] px-2.5 py-0.5 font-mono text-xs font-semibold text-[#6B1D2F]"
+              >
+                Plan {plan.plan_id} · v{plan.version} ·{' '}
+                {plan.revision !== undefined ? `r${plan.revision}` : 'r—'}
+              </span>
+            )}
+            {activePendingProposal && (
+              <span className="inline-flex items-center gap-1 rounded-full border border-amber-300 bg-amber-100 px-2.5 py-0.5 text-xs font-semibold text-amber-950">
+                <Snowflake className="h-3 w-3 text-amber-800" />
+                Cold Wave Pending ({activePendingProposal.proposal_id})
+              </span>
+            )}
+          </div>
+          <p className="text-sm text-[#635854]">
             {guests.length} active guest(s)
             {plan
-              ? ` · Edits & cancellations stage into RSVP queue for Plan ${plan.plan_id} (v${plan.version}).`
+              ? activePendingProposal
+                ? ' · Guest mutations are temporarily paused until the pending Cold Wave proposal is resolved.'
+                : ' · Edits & cancellations stage into the RSVP queue for this active plan.'
               : ' · Editing draft list prior to generating a seating plan.'}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
+          {activePendingProposal && (
+            <button
+              type="button"
+              onClick={() => setActivePage('cold-wave')}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-amber-400 bg-amber-50 px-3.5 py-2.5 text-sm font-semibold text-amber-950 hover:bg-amber-100"
+            >
+              <Snowflake className="h-4 w-4" />
+              Open Cold Wave Mode
+            </button>
+          )}
+
           <button
             type="button"
+            disabled={activePendingProposal !== null}
+            title={
+              activePendingProposal
+                ? 'Locked while Cold Wave proposal is pending'
+                : 'Upload a guest CSV file'
+            }
             onClick={() => setCsvPanelOpen((o) => !o)}
-            className="inline-flex items-center gap-2 rounded-xl border border-[#E2D7C5] bg-[#FAF7F2] px-4 py-2.5 text-sm font-semibold text-[#241E1C] hover:bg-[#F3EDE2]"
+            className="inline-flex items-center gap-2 rounded-xl border border-[#E2D7C5] bg-[#FAF7F2] px-4 py-2.5 text-sm font-semibold text-[#241E1C] hover:bg-[#F3EDE2] disabled:cursor-not-allowed disabled:opacity-50"
           >
             <Upload className="h-4 w-4 text-[#B68D40]" />
             Upload Guest CSV
@@ -317,8 +477,9 @@ export function GuestManagementPage() {
 
           <button
             type="button"
+            disabled={activePendingProposal !== null}
             onClick={openAddModal}
-            className="inline-flex items-center gap-2 rounded-xl bg-[#6B1D2F] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#4F1321]"
+            className="inline-flex items-center gap-2 rounded-xl bg-[#6B1D2F] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#4F1321] disabled:cursor-not-allowed disabled:opacity-50"
           >
             <Plus className="h-4 w-4" />
             Add Guest
@@ -338,6 +499,39 @@ export function GuestManagementPage() {
         </div>
       </section>
 
+      {activePendingProposal && (
+        <section
+          data-testid="guest-pending-cold-wave-notice"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-300 bg-amber-50/90 px-5 py-4 text-xs text-amber-950"
+        >
+          <div className="flex items-start gap-2.5">
+            <Lock className="mt-0.5 h-4 w-4 shrink-0 text-amber-800" />
+            <div className="space-y-0.5">
+              <p className="text-sm font-semibold">
+                Guest mutations locked while Cold Wave proposal{' '}
+                <span className="font-mono">
+                  {activePendingProposal.proposal_id}
+                </span>{' '}
+                is pending
+              </p>
+              <p>
+                Adding guests, editing preferences, cancelling RSVPs, staging
+                CSV additions, and replacing the workspace draft are temporarily
+                disabled until you approve or reject the pending Cold Wave
+                proposal. Searching, filtering, and viewing remain available.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setActivePage('cold-wave')}
+            className="rounded-xl border border-amber-400 bg-white px-3.5 py-2 font-semibold text-amber-950 hover:bg-amber-100"
+          >
+            Review in Cold Wave Mode
+          </button>
+        </section>
+      )}
+
       {/* CSV Upload Panel */}
       {csvPanelOpen && (
         <section className="rounded-2xl border border-[#E6D1A5] bg-[#FBF5E8]/60 p-6 space-y-4">
@@ -351,9 +545,20 @@ export function GuestManagementPage() {
                 Expected CSV columns:{' '}
                 <code className="rounded bg-white px-1.5 py-0.5 font-mono">
                   guest_id, name, elderly, wheelchair_required, family_group_id,
+                  companion_group_id, comfort_requirement,
                   incompatible_guest_ids, vip, prefer_warm_seating,
                   prefer_quiet_zone, prefer_with_family, preferred_zones
                 </code>
+              </p>
+              <p className="mt-1 text-[11px] text-[#635854]">
+                Accepted <code className="font-mono">comfort_requirement</code>{' '}
+                values:{' '}
+                <code className="font-mono">
+                  REQUIRES_WARM, COLD_SENSITIVE, PREFERS_SHELTERED, STANDARD
+                </code>{' '}
+                (defaults to <code className="font-mono">STANDARD</code>). Leave{' '}
+                <code className="font-mono">companion_group_id</code> blank when
+                no hard companion co-location is required.
               </p>
             </div>
             <button
@@ -365,17 +570,48 @@ export function GuestManagementPage() {
             </button>
           </div>
 
-          <label className="flex flex-col items-center justify-center rounded-xl border-2 border-dashed border-[#D8C5A0] bg-white px-6 py-6 cursor-pointer hover:border-[#6B1D2F] transition-colors">
+          {activePendingProposal && (
+            <div
+              data-testid="csv-panel-pending-lock"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950"
+            >
+              <span>
+                CSV upload, draft replacement, and RSVP staging are locked while
+                Cold Wave proposal{' '}
+                <span className="font-mono font-semibold">
+                  {activePendingProposal.proposal_id}
+                </span>{' '}
+                is pending. Approve or reject it first.
+              </span>
+              <button
+                type="button"
+                onClick={() => setActivePage('cold-wave')}
+                className="rounded-lg border border-amber-400 bg-white px-2.5 py-1 font-semibold text-amber-950 hover:bg-amber-100"
+              >
+                Open Cold Wave Mode
+              </button>
+            </div>
+          )}
+
+          <label
+            className={`flex flex-col items-center justify-center rounded-xl border-2 border-dashed px-6 py-6 transition-colors ${
+              activePendingProposal !== null || csvBusy
+                ? 'border-stone-300 bg-stone-50 opacity-60 cursor-not-allowed'
+                : 'border-[#D8C5A0] bg-white cursor-pointer hover:border-[#6B1D2F]'
+            }`}
+          >
             <Upload className="h-6 w-6 text-[#6B1D2F]" />
             <span className="mt-2 text-sm font-semibold text-[#241E1C]">
-              {csvBusy
-                ? 'Uploading to storage & validating records...'
-                : 'Choose a .csv guest file to upload'}
+              {activePendingProposal !== null
+                ? 'CSV upload locked while Cold Wave proposal is pending'
+                : csvBusy
+                  ? 'Uploading to storage & validating records...'
+                  : 'Choose a .csv guest file to upload'}
             </span>
             <input
               type="file"
               accept=".csv,text/csv"
-              disabled={csvBusy}
+              disabled={csvBusy || activePendingProposal !== null}
               onChange={(e) => void handleCsvFileChange(e)}
               className="sr-only"
             />
@@ -427,23 +663,159 @@ export function GuestManagementPage() {
               )}
 
               {csvImportRes.valid && (
-                <div className="flex flex-wrap gap-2.5 pt-1">
-                  <button
-                    type="button"
-                    onClick={() => void handleApplyCsv('replace_draft')}
-                    className="rounded-xl bg-[#6B1D2F] px-4 py-2 text-xs font-semibold text-white hover:bg-[#4F1321]"
-                  >
-                    Load as New Draft ({csvImportRes.guest_count} guests)
-                  </button>
-                  {plan && (
+                <div className="space-y-3 pt-1">
+                  <div className="flex flex-wrap gap-2.5">
                     <button
                       type="button"
-                      onClick={() => void handleApplyCsv('stage_additions')}
-                      className="rounded-xl border border-[#D8B4BC] bg-[#F7ECEE] px-4 py-2 text-xs font-semibold text-[#6B1D2F] hover:bg-[#efdce0]"
+                      disabled={
+                        activePendingProposal !== null ||
+                        isWorkspaceTransitioning
+                      }
+                      onClick={() => void handleApplyCsv('replace_draft')}
+                      className="rounded-xl bg-[#6B1D2F] px-4 py-2 text-xs font-semibold text-white hover:bg-[#4F1321] disabled:opacity-50 disabled:cursor-not-allowed"
                     >
-                      Stage New Guests as RSVP Additions
+                      Load as New Draft ({csvImportRes.guest_count} guests)
                     </button>
+                    {plan && (
+                      <button
+                        type="button"
+                        disabled={
+                          activePendingProposal !== null ||
+                          isWorkspaceTransitioning
+                        }
+                        onClick={() => void handleApplyCsv('stage_additions')}
+                        className="rounded-xl border border-[#D8B4BC] bg-[#F7ECEE] px-4 py-2 text-xs font-semibold text-[#6B1D2F] hover:bg-[#efdce0] disabled:opacity-50 disabled:cursor-not-allowed"
+                      >
+                        Stage New Guests as RSVP Additions
+                      </button>
+                    )}
+                  </div>
+
+                  {isWorkspaceTransitioning && (
+                    <div
+                      data-testid="csv-hydrating-warning"
+                      className="rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-950"
+                    >
+                      Active seating plan is loading from the server. Wait for
+                      loading to finish before replacing the guest draft.
+                    </div>
                   )}
+
+                  {activePendingProposal && !isWorkspaceTransitioning && (
+                    <div
+                      data-testid="csv-pending-proposal-warning"
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-950"
+                    >
+                      <span>
+                        Draft replacement is blocked while Cold Wave proposal{' '}
+                        <span className="font-mono font-semibold">
+                          {activePendingProposal.proposal_id}
+                        </span>{' '}
+                        is pending. Approve or reject it first.
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setActivePage('cold-wave')}
+                        className="rounded-lg border border-amber-400 bg-white px-2.5 py-1 font-semibold text-amber-950 hover:bg-amber-100"
+                      >
+                        Open Cold Wave Mode
+                      </button>
+                    </div>
+                  )}
+
+                  {confirmReplaceMode === 'loaded_plan' &&
+                    plan &&
+                    !activePendingProposal &&
+                    !isWorkspaceTransitioning && (
+                      <div
+                        data-testid="confirm-replace-draft-dialog"
+                        className="rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-950 space-y-2.5"
+                      >
+                        <p className="font-semibold">
+                          Replace active workspace with imported draft?
+                        </p>
+                        <p>
+                          Continuing will switch your local workspace away from
+                          saved plan{' '}
+                          <span className="font-mono font-semibold">
+                            {plan.plan_id}
+                          </span>{' '}
+                          (v{plan.version} ·{' '}
+                          {plan.revision !== undefined
+                            ? `r${plan.revision}`
+                            : 'r—'}
+                          ) and clear its
+                          active selection from this browser. The saved plan on
+                          the server will not be deleted.
+                        </p>
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleApplyCsv('replace_draft', {
+                                confirmReplacePlan: true,
+                              })
+                            }
+                            className="rounded-lg bg-[#6B1D2F] px-3 py-1.5 font-semibold text-white hover:bg-[#4F1321]"
+                          >
+                            Confirm Replace Draft
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmReplaceMode('none')}
+                            className="rounded-lg border border-stone-300 bg-white px-3 py-1.5 font-semibold text-[#241E1C] hover:bg-stone-50"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                  {confirmReplaceMode === 'unresolved_persisted' &&
+                    !plan &&
+                    persistedPlanId &&
+                    !isWorkspaceTransitioning && (
+                      <div
+                        data-testid="confirm-replace-unresolved-dialog"
+                        className="rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-950 space-y-2.5"
+                      >
+                        <p className="font-semibold">
+                          Persisted plan could not be inspected — confirm local
+                          draft replacement?
+                        </p>
+                        <p>
+                          Saved plan{' '}
+                          <span className="font-mono font-semibold">
+                            {persistedPlanId}
+                          </span>{' '}
+                          is stored in this browser, but its server state could
+                          not be inspected and may contain a pending Cold Wave
+                          proposal. The backend plan will not be deleted;
+                          confirming will only replace the local active
+                          workspace reference with this imported draft.
+                        </p>
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleApplyCsv('replace_draft', {
+                                confirmUnresolvedPersistedWorkspace: true,
+                              })
+                            }
+                            className="rounded-lg bg-[#6B1D2F] px-3 py-1.5 font-semibold text-white hover:bg-[#4F1321]"
+                          >
+                            Confirm Switch Local Workspace
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmReplaceMode('none')}
+                            className="rounded-lg border border-stone-300 bg-white px-3 py-1.5 font-semibold text-[#241E1C] hover:bg-stone-50"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </div>
+                    )}
                 </div>
               )}
             </div>
@@ -460,7 +832,7 @@ export function GuestManagementPage() {
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search guest name, ID, or family..."
+              placeholder="Search guest name, ID, family, or companion..."
               className="w-full rounded-xl border border-[#E2D7C5] bg-[#FAF7F2] pl-9 pr-3 py-2 text-sm focus:border-[#6B1D2F] focus:outline-none"
             />
           </div>
@@ -509,8 +881,8 @@ export function GuestManagementPage() {
               <thead className="bg-[#FAF7F2] text-xs font-semibold uppercase tracking-wide text-[#635854] border-b border-[#E2D7C5]">
                 <tr>
                   <th className="px-5 py-3">Guest</th>
-                  <th className="px-4 py-3">Profile Tags</th>
-                  <th className="px-4 py-3">Family Group</th>
+                  <th className="px-4 py-3">Profile &amp; Comfort</th>
+                  <th className="px-4 py-3">Family / Companion</th>
                   <th className="px-4 py-3">Winter &amp; Seating Prefs</th>
                   <th className="px-4 py-3">Incompatibilities</th>
                   <th className="px-4 py-3">Assigned Table</th>
@@ -563,6 +935,20 @@ export function GuestManagementPage() {
 
                       <td className="px-4 py-3.5">
                         <div className="flex flex-wrap gap-1">
+                          {(() => {
+                            const comfortValue =
+                              g.comfort_requirement ?? 'STANDARD'
+                            const comfortMeta =
+                              COMFORT_BY_VALUE.get(comfortValue)
+                            return comfortMeta &&
+                              comfortValue !== 'STANDARD' ? (
+                              <span
+                                className={`rounded-full border px-2 py-0.5 text-[11px] font-medium ${comfortMeta.badgeClass}`}
+                              >
+                                {comfortMeta.badgeLabel}
+                              </span>
+                            ) : null
+                          })()}
                           {g.elderly && (
                             <span className="rounded-full bg-amber-50 border border-amber-200 px-2 py-0.5 text-[11px] font-medium text-amber-900">
                               Elderly
@@ -580,18 +966,34 @@ export function GuestManagementPage() {
                               VIP
                             </span>
                           )}
-                          {!g.elderly && !g.wheelchair_required && !g.vip && (
-                            <span className="text-xs text-[#635854]">Standard</span>
-                          )}
+                          {!g.elderly &&
+                            !g.wheelchair_required &&
+                            !g.vip &&
+                            (!g.comfort_requirement ||
+                              g.comfort_requirement === 'STANDARD') && (
+                              <span className="text-xs text-[#635854]">
+                                Standard
+                              </span>
+                            )}
                         </div>
                       </td>
 
                       <td className="px-4 py-3.5 text-xs">
-                        {g.family_group_id ? (
-                          <span className="inline-flex items-center gap-1 rounded-lg bg-[#FAF7F2] border border-[#E2D7C5] px-2 py-1 font-medium text-[#241E1C]">
-                            <HeartHandshake className="h-3 w-3 text-[#B68D40]" />
-                            {g.family_group_id}
-                          </span>
+                        {g.family_group_id || g.companion_group_id ? (
+                          <div className="flex flex-wrap gap-1.5">
+                            {g.family_group_id && (
+                              <span className="inline-flex items-center gap-1 rounded-lg bg-[#FAF7F2] border border-[#E2D7C5] px-2 py-1 font-medium text-[#241E1C]">
+                                <HeartHandshake className="h-3 w-3 text-[#B68D40]" />
+                                Family: {g.family_group_id}
+                              </span>
+                            )}
+                            {g.companion_group_id && (
+                              <span className="inline-flex items-center gap-1 rounded-lg bg-[#F7ECEE] border border-[#D8B4BC] px-2 py-1 font-medium text-[#6B1D2F]">
+                                <Users className="h-3 w-3" />
+                                Companion: {g.companion_group_id}
+                              </span>
+                            )}
+                          </div>
                         ) : (
                           <span className="text-[#635854]">—</span>
                         )}
@@ -637,18 +1039,38 @@ export function GuestManagementPage() {
                           <button
                             type="button"
                             onClick={() => openEditModal(g)}
-                            disabled={isPendingCancel}
-                            title="Edit guest preferences"
-                            className="rounded-lg border border-[#E2D7C5] p-1.5 text-[#241E1C] hover:bg-[#F3EDE2] disabled:opacity-40"
+                            disabled={
+                              isPendingCancel || activePendingProposal !== null
+                            }
+                            title={
+                              activePendingProposal
+                                ? 'Locked while Cold Wave proposal is pending'
+                                : 'Edit guest preferences'
+                            }
+                            aria-label={`Edit guest ${g.guest_id}`}
+                            className="rounded-lg border border-[#E2D7C5] p-1.5 text-[#241E1C] hover:bg-[#F3EDE2] disabled:opacity-40 disabled:cursor-not-allowed"
                           >
                             <Edit3 className="h-3.5 w-3.5" />
                           </button>
                           <button
                             type="button"
                             onClick={() => void cancelOrRemoveGuest(g.guest_id)}
-                            disabled={isPendingCancel}
-                            title={plan ? 'Cancel RSVP' : 'Remove guest'}
-                            className="rounded-lg border border-red-200 p-1.5 text-red-700 hover:bg-red-50 disabled:opacity-40"
+                            disabled={
+                              isPendingCancel || activePendingProposal !== null
+                            }
+                            title={
+                              activePendingProposal
+                                ? 'Locked while Cold Wave proposal is pending'
+                                : plan
+                                  ? 'Cancel RSVP'
+                                  : 'Remove guest'
+                            }
+                            aria-label={
+                              plan
+                                ? `Cancel RSVP ${g.guest_id}`
+                                : `Remove guest ${g.guest_id}`
+                            }
+                            className="rounded-lg border border-red-200 p-1.5 text-red-700 hover:bg-red-50 disabled:opacity-40 disabled:cursor-not-allowed"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                           </button>
@@ -681,18 +1103,29 @@ export function GuestManagementPage() {
             </div>
 
             <form onSubmit={(e) => void handleSubmitGuest(e)} className="mt-4 space-y-4">
-              {formError && (
-                <div className="rounded-xl border border-red-300 bg-red-50 p-3 text-xs text-red-900">
-                  {formError}
+              {(formError ||
+                (submitAttemptFailed &&
+                  banner &&
+                  (banner.type === 'error' || banner.type === 'warning'))) && (
+                <div
+                  role="alert"
+                  data-testid="guest-modal-inline-error"
+                  className="rounded-xl border border-red-300 bg-red-50 p-3 text-xs text-red-900"
+                >
+                  {formError ?? `${banner!.title}: ${banner!.message}`}
                 </div>
               )}
 
               <div className="grid gap-4 sm:grid-cols-2">
                 <div>
-                  <label className="block text-xs font-semibold text-[#635854]">
+                  <label
+                    htmlFor="guest-modal-id"
+                    className="block text-xs font-semibold text-[#635854]"
+                  >
                     Guest ID *
                   </label>
                   <input
+                    id="guest-modal-id"
                     type="text"
                     disabled={isEditing}
                     value={formGuest.guest_id}
@@ -703,10 +1136,14 @@ export function GuestManagementPage() {
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-[#635854]">
+                  <label
+                    htmlFor="guest-modal-name"
+                    className="block text-xs font-semibold text-[#635854]"
+                  >
                     Full Name *
                   </label>
                   <input
+                    id="guest-modal-name"
                     type="text"
                     value={formGuest.name}
                     onChange={(e) =>
@@ -719,10 +1156,14 @@ export function GuestManagementPage() {
 
               <div className="grid gap-4 sm:grid-cols-2">
                 <div>
-                  <label className="block text-xs font-semibold text-[#635854]">
-                    Family / Companion Group ID
+                  <label
+                    htmlFor="guest-modal-family-group"
+                    className="block text-xs font-semibold text-[#635854]"
+                  >
+                    Family Group ID
                   </label>
                   <input
+                    id="guest-modal-family-group"
                     type="text"
                     value={formGuest.family_group_id ?? ''}
                     onChange={(e) =>
@@ -734,13 +1175,74 @@ export function GuestManagementPage() {
                     placeholder="e.g. fam_sharma"
                     className="mt-1 w-full rounded-xl border border-[#E2D7C5] bg-[#FAF7F2] px-3 py-2 text-sm"
                   />
+                  <p className="mt-1 text-[11px] text-[#635854]">
+                    Soft preference to seat family members together.
+                  </p>
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold text-[#635854]">
+                  <label
+                    htmlFor="guest-modal-companion-group"
+                    className="block text-xs font-semibold text-[#635854]"
+                  >
+                    Companion Group ID
+                  </label>
+                  <input
+                    id="guest-modal-companion-group"
+                    type="text"
+                    value={formGuest.companion_group_id ?? ''}
+                    onChange={(e) =>
+                      setFormGuest((p) => ({
+                        ...p,
+                        companion_group_id: e.target.value,
+                      }))
+                    }
+                    placeholder="e.g. comp_couple_1"
+                    className="mt-1 w-full rounded-xl border border-[#E2D7C5] bg-[#FAF7F2] px-3 py-2 text-sm"
+                  />
+                  <p className="mt-1 text-[11px] text-[#635854]">
+                    Hard co-location constraint: members share one table. Clear
+                    to remove companion link.
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div>
+                  <label
+                    htmlFor="guest-modal-comfort"
+                    className="block text-xs font-semibold text-[#635854]"
+                  >
+                    Winter Comfort Requirement
+                  </label>
+                  <select
+                    id="guest-modal-comfort"
+                    value={formGuest.comfort_requirement ?? 'STANDARD'}
+                    onChange={(e) =>
+                      setFormGuest((p) => ({
+                        ...p,
+                        comfort_requirement: e.target.value as ComfortRequirement,
+                      }))
+                    }
+                    className="mt-1 w-full rounded-xl border border-[#E2D7C5] bg-[#FAF7F2] px-3 py-2 text-sm"
+                  >
+                    {COMFORT_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="guest-modal-pinned-table"
+                    className="block text-xs font-semibold text-[#635854]"
+                  >
                     Pinned Table (Optional)
                   </label>
                   <select
+                    id="guest-modal-pinned-table"
                     value={formGuest.preferences.pinned_table_id ?? ''}
                     onChange={(e) =>
                       setFormGuest((p) => ({
@@ -929,7 +1431,8 @@ export function GuestManagementPage() {
                 </button>
                 <button
                   type="submit"
-                  className="rounded-xl bg-[#6B1D2F] px-5 py-2 text-sm font-semibold text-white hover:bg-[#4F1321]"
+                  disabled={busyAction === 'staging-rsvp'}
+                  className="rounded-xl bg-[#6B1D2F] px-5 py-2 text-sm font-semibold text-white hover:bg-[#4F1321] disabled:opacity-60"
                 >
                   {isEditing ? 'Save Changes' : 'Add Guest'}
                 </button>

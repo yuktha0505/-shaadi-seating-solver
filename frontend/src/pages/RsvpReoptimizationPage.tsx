@@ -4,7 +4,9 @@ import {
   CheckCircle2,
   GitCompareArrows,
   Layers,
+  Lock,
   PlusCircle,
+  Snowflake,
   Sparkles,
   Trash2,
   UserMinus,
@@ -15,25 +17,60 @@ import { useMemo, useState } from 'react'
 import { SpatialSeatingGrid } from '../components/SpatialSeatingGrid'
 import { ValidationStatusBadge } from '../components/ZoneBadge'
 import { useSeating } from '../context/SeatingContext'
-import type { Guest, RsvpChangeRequest } from '../types/api'
+import type {
+  ComfortRequirement,
+  Guest,
+  RsvpChangeRequest,
+} from '../types/api'
 
-function buildDemoBurstScenario(activeGuests: Guest[]): RsvpChangeRequest {
+const COMFORT_OPTIONS: { value: ComfortRequirement; label: string }[] = [
+  { value: 'STANDARD', label: 'Standard Comfort' },
+  { value: 'PREFERS_SHELTERED', label: 'Prefers Sheltered' },
+  { value: 'COLD_SENSITIVE', label: 'Cold Sensitive' },
+  { value: 'REQUIRES_WARM', label: 'Requires Warm' },
+]
+
+function buildDemoBurstScenario(
+  activeGuests: Guest[],
+  comfortRequirement: ComfortRequirement = 'STANDARD',
+  existingPending?: RsvpChangeRequest | null,
+): RsvpChangeRequest {
+  const alreadyCancelledIds = new Set(existingPending?.cancel_guest_ids ?? [])
+  const alreadyUpdatedIds = new Set(
+    (existingPending?.update_guests ?? []).map((u) => u.guest_id),
+  )
+
   const referencedIncompat = new Set<string>()
   for (const g of activeGuests) {
     for (const id of g.incompatible_guest_ids) referencedIncompat.add(id)
   }
 
+  // Only pick new cancellations from active guests not already cancelled or edited in the staged queue.
+  const eligibleForCancel = activeGuests.filter(
+    (g) => !alreadyCancelledIds.has(g.guest_id) && !alreadyUpdatedIds.has(g.guest_id),
+  )
+
   // Prefer cancelling guests that aren't cited in another guest's incompatibility list
   const candidates = [
-    ...activeGuests.filter((g) => !referencedIncompat.has(g.guest_id)),
-    ...activeGuests.filter((g) => referencedIncompat.has(g.guest_id)),
+    ...eligibleForCancel.filter((g) => !referencedIncompat.has(g.guest_id)),
+    ...eligibleForCancel.filter((g) => referencedIncompat.has(g.guest_id)),
   ]
-  const cancelTargetCount = Math.min(5, Math.max(0, candidates.length - 1))
+  const remainingContinuable = activeGuests.filter(
+    (g) => !alreadyCancelledIds.has(g.guest_id),
+  ).length
+  const cancelTargetCount = Math.min(
+    5,
+    Math.max(0, remainingContinuable - 1),
+    candidates.length,
+  )
   const cancelIds = candidates
     .slice(0, cancelTargetCount)
     .map((g) => g.guest_id)
 
-  const existingIds = new Set(activeGuests.map((g) => g.guest_id))
+  const existingIds = new Set([
+    ...activeGuests.map((g) => g.guest_id),
+    ...(existingPending?.add_guests ?? []).map((g) => g.guest_id),
+  ])
   let seq = 1
   const nextId = () => {
     while (existingIds.has(`LATE-${String(seq).padStart(2, '0')}`)) {
@@ -152,6 +189,8 @@ function buildDemoBurstScenario(activeGuests: Guest[]): RsvpChangeRequest {
     elderly: tpl.elderly,
     wheelchair_required: tpl.wheelchair_required,
     family_group_id: tpl.family_group_id,
+    companion_group_id: null,
+    comfort_requirement: comfortRequirement,
     incompatible_guest_ids: [],
     vip: tpl.vip,
     preferences: {
@@ -173,9 +212,12 @@ function buildDemoBurstScenario(activeGuests: Guest[]): RsvpChangeRequest {
 export function RsvpReoptimizationPage() {
   const {
     plan,
+    pendingColdWaveProposal,
     lastReoptimizationResult,
     baselineComparison,
     busyAction,
+    isPlanTransitioning,
+    banner,
     stageRsvpChanges,
     clearStagedRsvpChanges,
     runReoptimization,
@@ -183,12 +225,22 @@ export function RsvpReoptimizationPage() {
     setActivePage,
   } = useSeating()
 
+  const activePendingProposal = plan
+    ? (pendingColdWaveProposal ?? plan.pending_cold_wave_proposal ?? null)
+    : null
+  const isMutationLocked =
+    activePendingProposal !== null || busyAction !== null || isPlanTransitioning
+
   const [compareBaseline, setCompareBaseline] = useState(true)
   const [movementFilter, setMovementFilter] = useState<
     'all' | 'moved' | 'changes' | 'stayed'
   >('all')
   const [quickAddName, setQuickAddName] = useState('')
   const [quickAddElderly, setQuickAddElderly] = useState(false)
+  const [quickAddComfort, setQuickAddComfort] =
+    useState<ComfortRequirement>('STANDARD')
+  const [demoBurstComfort, setDemoBurstComfort] =
+    useState<ComfortRequirement>('STANDARD')
   const [quickCancelId, setQuickCancelId] = useState('')
 
   const pending = plan?.pending_rsvp_changes
@@ -250,11 +302,17 @@ export function RsvpReoptimizationPage() {
   }
 
   const handleStageBurst = async () => {
-    const burst = buildDemoBurstScenario(plan.active_guests)
-    await stageRsvpChanges(burst, 'replace')
+    if (isMutationLocked) return
+    const burst = buildDemoBurstScenario(
+      plan.active_guests,
+      demoBurstComfort,
+      plan.pending_rsvp_changes,
+    )
+    await stageRsvpChanges(burst, 'merge')
   }
 
   const handleQuickAdd = async () => {
+    if (isMutationLocked) return
     const name = quickAddName.trim()
     if (!name) return
     const existingIds = new Set([
@@ -272,6 +330,8 @@ export function RsvpReoptimizationPage() {
             elderly: quickAddElderly,
             wheelchair_required: false,
             family_group_id: null,
+            companion_group_id: null,
+            comfort_requirement: quickAddComfort,
             incompatible_guest_ids: [],
             vip: false,
             preferences: {
@@ -291,11 +351,12 @@ export function RsvpReoptimizationPage() {
     if (ok) {
       setQuickAddName('')
       setQuickAddElderly(false)
+      setQuickAddComfort('STANDARD')
     }
   }
 
   const handleQuickCancel = async () => {
-    if (!quickCancelId) return
+    if (isMutationLocked || !quickCancelId) return
     const ok = await stageRsvpChanges(
       {
         add_guests: [],
@@ -320,9 +381,22 @@ export function RsvpReoptimizationPage() {
             <span className="rounded-full border border-[#E6D1A5] bg-[#FBF5E8] px-2.5 py-0.5 text-xs font-semibold text-[#8A6620]">
               Minimal-Perturbation Engine
             </span>
-            <span className="rounded-full border border-[#E2D7C5] bg-[#FAF7F2] px-2.5 py-0.5 text-xs font-mono font-bold text-[#6B1D2F]">
-              Current Plan: {plan.plan_id} · Version v{plan.version}
+            <span
+              data-testid="rsvp-plan-status-badge"
+              className="rounded-full border border-[#E2D7C5] bg-[#FAF7F2] px-2.5 py-0.5 text-xs font-mono font-bold text-[#6B1D2F]"
+            >
+              Current Plan: {plan.plan_id} · v{plan.version} ·{' '}
+              {plan.revision !== undefined ? `r${plan.revision}` : 'r—'}
             </span>
+            {activePendingProposal && (
+              <span
+                data-testid="rsvp-cold-wave-status-pill"
+                className="inline-flex items-center gap-1 rounded-full border border-amber-300 bg-amber-100 px-2.5 py-0.5 text-xs font-semibold text-amber-950"
+              >
+                <Snowflake className="h-3 w-3 text-amber-800" />
+                Cold Wave Pending ({activePendingProposal.proposal_id})
+              </span>
+            )}
             <ValidationStatusBadge status={plan.validation_report.status} compact />
           </div>
           <h2 className="mt-2 font-serif text-2xl font-bold text-[#241E1C]">
@@ -345,6 +419,67 @@ export function RsvpReoptimizationPage() {
         </div>
       </section>
 
+      {activePendingProposal && (
+        <section
+          data-testid="rsvp-pending-cold-wave-notice"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-300 bg-amber-50/90 px-5 py-4 text-xs text-amber-950"
+        >
+          <div className="flex items-start gap-2.5">
+            <Lock className="mt-0.5 h-4 w-4 shrink-0 text-amber-800" />
+            <div className="space-y-1">
+              <p className="text-sm font-semibold">
+                RSVP staging and reoptimization locked while Cold Wave proposal{' '}
+                <span className="font-mono">
+                  {activePendingProposal.proposal_id}
+                </span>{' '}
+                is pending
+              </p>
+              <p>
+                Approve or reject the pending Cold Wave proposal before staging,
+                clearing, or reoptimizing RSVP changes. Read-only inspection of
+                staged changes and movement results remains available.
+              </p>
+              {hasPending && (
+                <p
+                  data-testid="rsvp-preserved-queue-note"
+                  className="font-semibold text-amber-900"
+                >
+                  Your previously staged RSVP queue (+{pendingAddCount} added, -
+                  {pendingCancelCount} cancelled, {pendingUpdateCount} updated)
+                  is preserved safely and will be ready once the Cold Wave
+                  proposal is resolved.
+                </p>
+              )}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setActivePage('cold-wave')}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-amber-400 bg-white px-3.5 py-2 font-semibold text-amber-950 hover:bg-amber-100"
+          >
+            <Snowflake className="h-3.5 w-3.5" />
+            Open Cold Wave Mode
+          </button>
+        </section>
+      )}
+
+      {banner &&
+        (banner.type === 'error' ||
+          (banner.type === 'warning' &&
+            banner.title.toLowerCase().includes('rsvp'))) && (
+          <section
+            data-testid="rsvp-error-notice"
+            className={`rounded-2xl border p-4 text-xs ${
+              banner.type === 'error'
+                ? 'border-red-300 bg-red-50 text-red-950'
+                : 'border-amber-300 bg-amber-50 text-amber-950'
+            }`}
+          >
+            <div className="font-semibold">{banner.title}</div>
+            <div className="mt-0.5">{banner.message}</div>
+          </section>
+        )}
+
       {/* Step 1 & 2: Stage Changes + Trigger Reoptimization */}
       <div className="grid gap-6 lg:grid-cols-2">
         {/* Stage RSVP Changes */}
@@ -362,9 +497,9 @@ export function RsvpReoptimizationPage() {
             {hasPending && (
               <button
                 type="button"
-                disabled={busyAction !== null}
+                disabled={isMutationLocked}
                 onClick={() => void clearStagedRsvpChanges()}
-                className="inline-flex items-center gap-1 rounded-lg border border-red-200 px-2.5 py-1 text-xs font-semibold text-red-700 hover:bg-red-50"
+                className="inline-flex items-center gap-1 rounded-lg border border-red-200 px-2.5 py-1 text-xs font-semibold text-red-700 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <Trash2 className="h-3.5 w-3.5" />
                 Clear Staged
@@ -372,29 +507,72 @@ export function RsvpReoptimizationPage() {
             )}
           </div>
 
-          <button
-            type="button"
-            disabled={busyAction !== null}
-            onClick={() => void handleStageBurst()}
-            className="w-full inline-flex items-center justify-center gap-2 rounded-xl border border-[#D8B4BC] bg-[#F7ECEE] px-4 py-3 text-sm font-semibold text-[#6B1D2F] hover:bg-[#efdce0] disabled:opacity-60"
-          >
-            <Layers className="h-4 w-4" />
-            Stage Demo RSVP Burst (+10 New Guests, -5 Cancellations)
-          </button>
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <label
+                htmlFor="rsvp-demo-burst-comfort"
+                className="font-semibold text-[#635854]"
+              >
+                Demo Burst Comfort:
+              </label>
+              <select
+                id="rsvp-demo-burst-comfort"
+                aria-label="Demo burst comfort requirement"
+                value={demoBurstComfort}
+                disabled={isMutationLocked}
+                onChange={(e) =>
+                  setDemoBurstComfort(e.target.value as ComfortRequirement)
+                }
+                className="rounded-xl border border-[#E2D7C5] bg-[#FAF7F2] px-2.5 py-1.5 text-xs text-[#241E1C] disabled:opacity-50"
+              >
+                {COMFORT_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <button
+              type="button"
+              disabled={isMutationLocked}
+              onClick={() => void handleStageBurst()}
+              className="w-full inline-flex items-center justify-center gap-2 rounded-xl border border-[#D8B4BC] bg-[#F7ECEE] px-4 py-3 text-sm font-semibold text-[#6B1D2F] hover:bg-[#efdce0] disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <Layers className="h-4 w-4" />
+              Stage Demo RSVP Burst (+10 New Guests, -5 Cancellations)
+            </button>
+          </div>
 
           {/* Custom Single Add & Cancel */}
           <div className="grid gap-3 pt-2 border-t border-[#E2D7C5]">
             <div className="flex flex-wrap items-center gap-2">
               <input
                 type="text"
+                disabled={isMutationLocked}
                 value={quickAddName}
                 onChange={(e) => setQuickAddName(e.target.value)}
                 placeholder="Add single late RSVP guest name"
-                className="flex-1 min-w-[180px] rounded-xl border border-[#E2D7C5] bg-[#FAF7F2] px-3 py-2 text-xs focus:border-[#6B1D2F] focus:outline-none"
+                className="flex-1 min-w-[180px] rounded-xl border border-[#E2D7C5] bg-[#FAF7F2] px-3 py-2 text-xs focus:border-[#6B1D2F] focus:outline-none disabled:opacity-50"
               />
+              <select
+                aria-label="Quick Add comfort requirement"
+                value={quickAddComfort}
+                disabled={isMutationLocked}
+                onChange={(e) =>
+                  setQuickAddComfort(e.target.value as ComfortRequirement)
+                }
+                className="rounded-xl border border-[#E2D7C5] bg-[#FAF7F2] px-2.5 py-2 text-xs text-[#241E1C] disabled:opacity-50"
+              >
+                {COMFORT_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
               <label className="inline-flex items-center gap-1.5 text-xs text-[#635854] cursor-pointer">
                 <input
                   type="checkbox"
+                  disabled={isMutationLocked}
                   checked={quickAddElderly}
                   onChange={(e) => setQuickAddElderly(e.target.checked)}
                 />
@@ -402,9 +580,9 @@ export function RsvpReoptimizationPage() {
               </label>
               <button
                 type="button"
-                disabled={!quickAddName.trim() || busyAction !== null}
+                disabled={!quickAddName.trim() || isMutationLocked}
                 onClick={() => void handleQuickAdd()}
-                className="inline-flex items-center gap-1 rounded-xl border border-[#E2D7C5] bg-white px-3 py-2 text-xs font-semibold text-[#241E1C] hover:bg-[#F3EDE2] disabled:opacity-50"
+                className="inline-flex items-center gap-1 rounded-xl border border-[#E2D7C5] bg-white px-3 py-2 text-xs font-semibold text-[#241E1C] hover:bg-[#F3EDE2] disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <PlusCircle className="h-3.5 w-3.5 text-emerald-700" />
                 Stage +Add
@@ -414,9 +592,10 @@ export function RsvpReoptimizationPage() {
             <div className="flex flex-wrap items-center gap-2">
               <select
                 value={quickCancelId}
+                disabled={isMutationLocked}
                 onChange={(e) => setQuickCancelId(e.target.value)}
                 aria-label="Select guest to cancel RSVP"
-                className="flex-1 min-w-[180px] rounded-xl border border-[#E2D7C5] bg-[#FAF7F2] px-3 py-2 text-xs"
+                className="flex-1 min-w-[180px] rounded-xl border border-[#E2D7C5] bg-[#FAF7F2] px-3 py-2 text-xs disabled:opacity-50"
               >
                 <option value="">Select active guest to cancel...</option>
                 {cancelableGuests.map((g) => (
@@ -427,9 +606,9 @@ export function RsvpReoptimizationPage() {
               </select>
               <button
                 type="button"
-                disabled={!quickCancelId || busyAction !== null}
+                disabled={!quickCancelId || isMutationLocked}
                 onClick={() => void handleQuickCancel()}
-                className="inline-flex items-center gap-1 rounded-xl border border-[#E2D7C5] bg-white px-3 py-2 text-xs font-semibold text-red-700 hover:bg-red-50 disabled:opacity-50"
+                className="inline-flex items-center gap-1 rounded-xl border border-[#E2D7C5] bg-white px-3 py-2 text-xs font-semibold text-red-700 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <UserMinus className="h-3.5 w-3.5" />
                 Stage -Cancel
@@ -451,7 +630,14 @@ export function RsvpReoptimizationPage() {
                 {pendingAddCount > 0 && (
                   <p>
                     <strong className="text-emerald-800">Additions:</strong>{' '}
-                    {pending!.add_guests.map((g) => g.name).join(', ')}
+                    {pending!.add_guests
+                      .map((g) =>
+                        g.comfort_requirement &&
+                        g.comfort_requirement !== 'STANDARD'
+                          ? `${g.name} (${g.comfort_requirement})`
+                          : g.name,
+                      )
+                      .join(', ')}
                   </p>
                 )}
                 {pendingCancelCount > 0 && (
@@ -512,14 +698,14 @@ export function RsvpReoptimizationPage() {
           <div className="space-y-2.5">
             <button
               type="button"
-              disabled={busyAction !== null}
+              disabled={isMutationLocked}
               onClick={() =>
                 void runReoptimization({
                   minimizeMovement: true,
                   compareWithFullReopt: compareBaseline,
                 })
               }
-              className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#6B1D2F] px-5 py-3 text-sm font-semibold text-white shadow-xs hover:bg-[#4F1321] disabled:opacity-60"
+              className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#6B1D2F] px-5 py-3 text-sm font-semibold text-white shadow-xs hover:bg-[#4F1321] disabled:cursor-not-allowed disabled:opacity-50"
             >
               <GitCompareArrows className="h-4 w-4" />
               Reoptimize Plan (Minimize Guest Movement)
@@ -527,14 +713,14 @@ export function RsvpReoptimizationPage() {
 
             <button
               type="button"
-              disabled={busyAction !== null}
+              disabled={isMutationLocked}
               onClick={() =>
                 void runReoptimization({
                   minimizeMovement: false,
                   compareWithFullReopt: false,
                 })
               }
-              className="w-full inline-flex items-center justify-center gap-2 rounded-xl border border-[#E2D7C5] bg-white px-4 py-2 text-xs font-semibold text-[#635854] hover:bg-[#F3EDE2] disabled:opacity-60"
+              className="w-full inline-flex items-center justify-center gap-2 rounded-xl border border-[#E2D7C5] bg-white px-4 py-2 text-xs font-semibold text-[#635854] hover:bg-[#F3EDE2] disabled:cursor-not-allowed disabled:opacity-50"
             >
               Run Unconstrained Reoptimize (minimize_movement = false)
             </button>

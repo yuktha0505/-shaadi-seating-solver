@@ -7,12 +7,15 @@ server-side encryption, private-by-default objects, and presigned download URLs.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
 from pathlib import Path
 from typing import Any, Optional
+import urllib.parse
 from uuid import uuid4
 
+from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
 from app.core.config import get_settings
@@ -30,6 +33,8 @@ _ALLOWED_CSV_CONTENT_TYPES = {
     "application/octet-stream",
 }
 _SAFE_SEGMENT_RE = re.compile(r"[^a-zA-Z0-9_-]+")
+_EXACT_SAFE_PLAN_RE = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
+_OWNER_SEGMENT_RE = re.compile(r"^[a-zA-Z0-9_-]{1,128}$")
 
 
 class InvalidUploadError(ValueError):
@@ -60,7 +65,13 @@ class S3StorageService:
             self._client = s3_client
         else:
             session = create_boto3_session(settings)
-            self._client = session.client("s3")
+            self._client = session.client(
+                "s3",
+                config=Config(
+                    signature_version="s3v4",
+                    s3={"addressing_style": "virtual"},
+                ),
+            )
 
     @staticmethod
     def sanitize_segment(raw: str, fallback: str = "file") -> str:
@@ -69,6 +80,32 @@ class S3StorageService:
         stem = Path(basename).stem
         cleaned = _SAFE_SEGMENT_RE.sub("_", stem).strip("_")
         return (cleaned[:32] if cleaned else fallback)
+
+    @staticmethod
+    def sanitize_plan_segment(plan_id: str) -> str:
+        """
+        Encode plan_id into a deterministic, path-safe, collision-resistant S3 segment.
+        Clean [a-zA-Z0-9_-] IDs up to 64 chars are preserved verbatim; any ID with dots,
+        slashes, special characters, or >64 chars appends a deterministic SHA-256 suffix.
+        """
+        raw = (plan_id or "").strip()
+        if not raw:
+            raise ValueError("plan_id must not be empty.")
+        if _EXACT_SAFE_PLAN_RE.match(raw):
+            return raw
+        digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+        cleaned = _SAFE_SEGMENT_RE.sub("_", raw).strip("_")[:32] or "plan"
+        return f"{cleaned}_{digest}"
+
+    @staticmethod
+    def sanitize_owner_sub(owner_sub: str) -> str:
+        """Validate an owner Cognito subject string for safe S3 prefix scoping without truncation."""
+        cleaned = (owner_sub or "").strip()
+        if not cleaned or ".." in cleaned or "/" in cleaned or "\\" in cleaned:
+            raise ValueError("Invalid owner subject identifier.")
+        if not _OWNER_SEGMENT_RE.match(cleaned):
+            raise ValueError("Owner subject identifier contains disallowed path characters.")
+        return cleaned
 
     def validate_csv_upload(
         self,
@@ -97,26 +134,48 @@ class S3StorageService:
         except UnicodeDecodeError as exc:
             raise InvalidUploadError("Uploaded CSV is not valid UTF-8 text.") from exc
 
-    def build_guest_upload_key(self, original_filename: str) -> str:
+    def build_guest_upload_key(
+        self,
+        original_filename: str,
+        owner_sub: Optional[str] = None,
+    ) -> str:
         safe_stem = self.sanitize_segment(original_filename, fallback="guests")
+        if owner_sub is not None:
+            safe_owner = self.sanitize_owner_sub(owner_sub)
+            return f"uploads/guests/{safe_owner}/{uuid4().hex}_{safe_stem}.csv"
         return f"uploads/guests/{uuid4().hex}_{safe_stem}.csv"
 
-    def build_export_key(self, plan_id: str, version: int, ext: str) -> str:
-        safe_plan = self.sanitize_segment(plan_id, fallback="plan")
+    def build_export_key(
+        self,
+        plan_id: str,
+        version: int,
+        ext: str,
+        revision: Optional[int] = None,
+        owner_sub: Optional[str] = None,
+    ) -> str:
+        safe_plan = self.sanitize_plan_segment(plan_id)
         clean_ext = ext.lower().lstrip(".")
         if clean_ext not in ("csv", "json"):
             raise ValueError(f"Unsupported export format '{ext}'.")
-        return f"exports/{safe_plan}/v{version}/{uuid4().hex}_seating.{clean_ext}"
+        rev_prefix = f"r{revision}_" if revision is not None else ""
+        if owner_sub is not None:
+            safe_owner = self.sanitize_owner_sub(owner_sub)
+            return (
+                f"exports/{safe_owner}/{safe_plan}/v{version}/"
+                f"{rev_prefix}{uuid4().hex}_seating.{clean_ext}"
+            )
+        return f"exports/{safe_plan}/v{version}/{rev_prefix}{uuid4().hex}_seating.{clean_ext}"
 
     def upload_guest_csv(
         self,
         filename: Optional[str],
         content_type: Optional[str],
         data: bytes,
+        owner_sub: Optional[str] = None,
     ) -> str:
         """Validate and upload guest CSV bytes to a private encrypted S3 key."""
         self.validate_csv_upload(filename, content_type, data)
-        key = self.build_guest_upload_key(filename or "guests.csv")
+        key = self.build_guest_upload_key(filename or "guests.csv", owner_sub=owner_sub)
         self._put_private_object(key=key, data=data, content_type="text/csv; charset=utf-8")
         return key
 
@@ -126,10 +185,18 @@ class S3StorageService:
         version: int,
         fmt: str,
         data: bytes,
+        revision: Optional[int] = None,
+        owner_sub: Optional[str] = None,
     ) -> str:
         """Upload serialized plan export bytes (CSV or JSON) to a private encrypted S3 key."""
         clean_fmt = fmt.lower()
-        key = self.build_export_key(plan_id, version, clean_fmt)
+        key = self.build_export_key(
+            plan_id,
+            version,
+            clean_fmt,
+            revision=revision,
+            owner_sub=owner_sub,
+        )
         ctype = "text/csv; charset=utf-8" if clean_fmt == "csv" else "application/json; charset=utf-8"
         self._put_private_object(key=key, data=data, content_type=ctype)
         return key
@@ -152,7 +219,11 @@ class S3StorageService:
         except BotoCoreError as exc:
             raise StorageServiceError(f"AWS SDK error during S3 upload: {exc}") from exc
 
-    def generate_presigned_download_url(self, s3_key: str) -> str:
+    def generate_presigned_download_url(
+        self,
+        s3_key: str,
+        plan_id: Optional[str] = None,
+    ) -> str:
         """Generate a short-lived presigned GET URL for a private S3 object."""
         try:
             return self._client.generate_presigned_url(
@@ -207,11 +278,26 @@ class LocalObjectStorageService(S3StorageService):
     def _put_private_object(self, key: str, data: bytes, content_type: str) -> None:
         self._objects[key] = bytes(data)
 
-    def generate_presigned_download_url(self, s3_key: str) -> str:
+    def generate_presigned_download_url(
+        self,
+        s3_key: str,
+        plan_id: Optional[str] = None,
+    ) -> str:
         parts = s3_key.split("/")
-        if len(parts) >= 3 and parts[0] == "exports":
-            plan_seg = parts[1]
-            return f"/api/v1/seating/plans/{plan_seg}/exports/download?s3_key={s3_key}&mode=stream"
+        if parts[0] == "exports":
+            resolved_plan = plan_id
+            if not resolved_plan:
+                if len(parts) >= 5:
+                    resolved_plan = parts[2]
+                elif len(parts) >= 3:
+                    resolved_plan = parts[1]
+            if resolved_plan:
+                encoded_plan = urllib.parse.quote(resolved_plan, safe="")
+                encoded_key = urllib.parse.quote(s3_key, safe="/")
+                return (
+                    f"/api/v1/seating/plans/{encoded_plan}/exports/download"
+                    f"?s3_key={encoded_key}&mode=stream"
+                )
         return f"local-object://{self.bucket_name}/{s3_key}"
 
     def get_object_bytes(self, s3_key: str) -> bytes:

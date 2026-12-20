@@ -5,11 +5,19 @@ from __future__ import annotations
 import csv
 import io
 import json
-from typing import Dict, List, Set, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 from pydantic import ValidationError
 
-from app.models.domain import Guest, SeatingPreference, StoredSeatingPlan, ZoneType
+from app.models.domain import (
+    ComfortRequirement,
+    Guest,
+    SeatingPreference,
+    StoredSeatingPlan,
+    Table,
+    VenueZone,
+    ZoneType,
+)
 
 
 _TRUE_VALUES = {"true", "1", "yes", "y"}
@@ -98,6 +106,16 @@ def parse_guests_from_csv(raw_bytes: bytes) -> Tuple[List[Guest], List[str]]:
             pinned_table_id=row.get("pinned_table_id") or None,
         )
 
+        raw_comfort = row.get("comfort_requirement", "").strip().upper()
+        comfort_req = ComfortRequirement.STANDARD
+        if raw_comfort:
+            try:
+                comfort_req = ComfortRequirement(raw_comfort)
+            except ValueError as exc:
+                raise ValueError(
+                    f"Row {row_num}: invalid comfort_requirement '{row.get('comfort_requirement', '')}'."
+                ) from exc
+
         try:
             guest = Guest(
                 guest_id=gid,
@@ -107,6 +125,8 @@ def parse_guests_from_csv(raw_bytes: bytes) -> Tuple[List[Guest], List[str]]:
                     row.get("wheelchair_required", ""), "wheelchair_required", row_num
                 ),
                 family_group_id=row.get("family_group_id") or None,
+                companion_group_id=row.get("companion_group_id") or None,
+                comfort_requirement=comfort_req,
                 incompatible_guest_ids=_split_list(row.get("incompatible_guest_ids", "")),
                 vip=_parse_bool(row.get("vip", ""), "vip", row_num),
                 preferences=prefs,
@@ -132,44 +152,100 @@ def parse_guests_from_csv(raw_bytes: bytes) -> Tuple[List[Guest], List[str]]:
 
 
 def export_plan_to_csv(plan: StoredSeatingPlan) -> bytes:
-    """Serialize a StoredSeatingPlan into deterministic UTF-8 CSV bytes."""
+    """Serialize a StoredSeatingPlan's active state into deterministic UTF-8 CSV bytes."""
     guest_map: Dict[str, Guest] = {g.guest_id: g for g in plan.active_guests}
+    table_map: Dict[str, Table] = {t.table_id: t for t in plan.venue.tables}
+    zone_map: Dict[str, VenueZone] = {vz.zone_id: vz for vz in plan.venue.zones}
+
     output = io.StringIO()
     fieldnames = [
         "plan_id",
         "version",
+        "revision",
         "guest_id",
         "guest_name",
         "table_id",
         "table_label",
         "zone",
+        "zone_id",
+        "zone_name",
+        "operational_state",
         "elderly",
         "wheelchair_required",
         "vip",
+        "comfort_requirement",
         "family_group_id",
+        "companion_group_id",
         "rationale",
     ]
     writer = csv.DictWriter(output, fieldnames=fieldnames, lineterminator="\n")
     writer.writeheader()
 
+    assigned_guest_ids: Set[str] = set()
     for asgn in sorted(plan.assignments, key=lambda a: (a.table_id, a.guest_id)):
+        assigned_guest_ids.add(asgn.guest_id)
         g = guest_map.get(asgn.guest_id)
+        table: Optional[Table] = table_map.get(asgn.table_id)
+        zone_id = table.zone_id if (table is not None and table.zone_id is not None) else ""
+        phys_zone: Optional[VenueZone] = zone_map.get(zone_id) if zone_id else None
+        resolved_label = (
+            asgn.table_label
+            if asgn.table_label is not None
+            else (table.label if table is not None and table.label is not None else "")
+        )
+
         writer.writerow(
             {
                 "plan_id": plan.plan_id,
                 "version": plan.version,
+                "revision": plan.revision,
                 "guest_id": asgn.guest_id,
                 "guest_name": asgn.guest_name,
                 "table_id": asgn.table_id,
-                "table_label": asgn.table_label or "",
+                "table_label": resolved_label,
                 "zone": asgn.zone.value,
+                "zone_id": phys_zone.zone_id if phys_zone is not None else zone_id,
+                "zone_name": phys_zone.name if phys_zone is not None else "",
+                "operational_state": (
+                    phys_zone.operational_state.value if phys_zone is not None else ""
+                ),
                 "elderly": g.elderly if g else False,
                 "wheelchair_required": g.wheelchair_required if g else False,
                 "vip": g.vip if g else False,
+                "comfort_requirement": g.comfort_requirement.value if g else "",
                 "family_group_id": (g.family_group_id or "") if g else "",
+                "companion_group_id": (g.companion_group_id or "") if g else "",
                 "rationale": ";".join(asgn.rationale),
             }
         )
+
+    for g in sorted(
+        (guest for guest in plan.active_guests if guest.guest_id not in assigned_guest_ids),
+        key=lambda guest: guest.guest_id,
+    ):
+        writer.writerow(
+            {
+                "plan_id": plan.plan_id,
+                "version": plan.version,
+                "revision": plan.revision,
+                "guest_id": g.guest_id,
+                "guest_name": g.name,
+                "table_id": "",
+                "table_label": "",
+                "zone": "",
+                "zone_id": "",
+                "zone_name": "",
+                "operational_state": "",
+                "elderly": g.elderly,
+                "wheelchair_required": g.wheelchair_required,
+                "vip": g.vip,
+                "comfort_requirement": g.comfort_requirement.value,
+                "family_group_id": g.family_group_id or "",
+                "companion_group_id": g.companion_group_id or "",
+                "rationale": "",
+            }
+        )
+
     return output.getvalue().encode("utf-8")
 
 

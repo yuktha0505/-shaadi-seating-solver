@@ -1,4 +1,8 @@
 import type {
+  ColdWaveDecisionRequest,
+  ColdWaveProposal,
+  ColdWaveProposalResponse,
+  ColdWaveProposeRequest,
   CsvImportResponse,
   CsvUploadResponse,
   Guest,
@@ -6,6 +10,7 @@ import type {
   OptimizationResult,
   PlanExportResponse,
   ReoptimizationResult,
+  ReoptimizePlanRequest,
   RsvpChangeRequest,
   RsvpStageResponse,
   SampleEventResponse,
@@ -17,6 +22,33 @@ import type {
 export const API_BASE_URL = (
   import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'
 ).replace(/\/+$/, '')
+
+export interface ApiAuthBridge {
+  isAuthEnabled: () => boolean
+  getAccessToken: () => Promise<string | null>
+  onUnauthorized: (detail?: string) => void | Promise<void>
+}
+
+let apiAuthBridge: ApiAuthBridge | null = null
+
+export function configureApiAuth(bridge: ApiAuthBridge | null): void {
+  apiAuthBridge = bridge
+}
+
+export function isBackendApiUrl(urlOrPath: string): boolean {
+  if (!urlOrPath || urlOrPath.startsWith('//')) return false
+  if (urlOrPath.startsWith('/')) return true
+  try {
+    const parsed = new URL(urlOrPath)
+    const base = new URL(API_BASE_URL)
+    return (
+      parsed.origin === base.origin &&
+      (urlOrPath === API_BASE_URL || urlOrPath.startsWith(`${API_BASE_URL}/`))
+    )
+  } catch {
+    return false
+  }
+}
 
 export class ApiError extends Error {
   status: number
@@ -88,9 +120,30 @@ async function requestJson<T>(
   init?: RequestInit,
 ): Promise<T> {
   const url = `${API_BASE_URL}${path}`
+  const isPublicEndpoint = path === '/health'
+  let requestInit: RequestInit | undefined = init
+
+  if (!isPublicEndpoint && apiAuthBridge?.isAuthEnabled()) {
+    const token = await apiAuthBridge.getAccessToken()
+    if (!token) {
+      await apiAuthBridge.onUnauthorized(
+        'Your session has expired. Please sign in again.',
+      )
+      throw new ApiError('Authentication required. Please sign in.', {
+        status: 401,
+      })
+    }
+    const headers = new Headers(init?.headers)
+    headers.set('Authorization', `Bearer ${token}`)
+    requestInit = {
+      ...init,
+      headers,
+    }
+  }
+
   let response: Response
   try {
-    response = await fetch(url, init)
+    response = await fetch(url, requestInit)
   } catch (err) {
     const message =
       err instanceof Error ? err.message : 'Unable to reach optimization backend'
@@ -115,6 +168,9 @@ async function requestJson<T>(
       body,
       `Request failed with HTTP ${response.status}`,
     )
+    if (!isPublicEndpoint && response.status === 401 && apiAuthBridge?.isAuthEnabled()) {
+      await apiAuthBridge.onUnauthorized(message)
+    }
     throw new ApiError(message, {
       status: response.status,
       detail: body,
@@ -189,9 +245,14 @@ export const apiClient = {
   stageRsvpChanges(
     planId: string,
     changes: RsvpChangeRequest,
+    expectedRevision?: number,
   ): Promise<RsvpStageResponse> {
+    const query =
+      expectedRevision !== undefined
+        ? `?${new URLSearchParams({ expected_revision: String(expectedRevision) }).toString()}`
+        : ''
     return requestJson<RsvpStageResponse>(
-      `/api/v1/seating/plans/${encodeURIComponent(planId)}/rsvp`,
+      `/api/v1/seating/plans/${encodeURIComponent(planId)}/rsvp${query}`,
       {
         method: 'POST',
         headers: jsonHeaders(),
@@ -202,12 +263,7 @@ export const apiClient = {
 
   reoptimizePlan(
     planId: string,
-    params: {
-      rsvp_changes?: RsvpChangeRequest
-      minimize_movement?: boolean
-      time_limit_seconds?: number
-      num_workers?: number
-    },
+    params: ReoptimizePlanRequest,
   ): Promise<ReoptimizationResult> {
     return requestJson<ReoptimizationResult>(
       `/api/v1/seating/plans/${encodeURIComponent(planId)}/reoptimize`,
@@ -217,6 +273,9 @@ export const apiClient = {
         body: JSON.stringify({
           minimize_movement: params.minimize_movement ?? true,
           ...(params.rsvp_changes ? { rsvp_changes: params.rsvp_changes } : {}),
+          ...(params.expected_revision !== undefined
+            ? { expected_revision: params.expected_revision }
+            : {}),
           ...(params.time_limit_seconds !== undefined
             ? { time_limit_seconds: params.time_limit_seconds }
             : {}),
@@ -224,6 +283,54 @@ export const apiClient = {
             ? { num_workers: params.num_workers }
             : {}),
         }),
+      },
+    )
+  },
+
+  proposeColdWave(
+    planId: string,
+    request: ColdWaveProposeRequest,
+  ): Promise<ColdWaveProposalResponse> {
+    return requestJson<ColdWaveProposalResponse>(
+      `/api/v1/seating/plans/${encodeURIComponent(planId)}/cold-wave/propose`,
+      {
+        method: 'POST',
+        headers: jsonHeaders(),
+        body: JSON.stringify(request),
+      },
+    )
+  },
+
+  getPendingColdWaveProposal(planId: string): Promise<ColdWaveProposal> {
+    return requestJson<ColdWaveProposal>(
+      `/api/v1/seating/plans/${encodeURIComponent(planId)}/cold-wave/proposal`,
+    )
+  },
+
+  approveColdWaveProposal(
+    planId: string,
+    request: ColdWaveDecisionRequest,
+  ): Promise<StoredSeatingPlan> {
+    return requestJson<StoredSeatingPlan>(
+      `/api/v1/seating/plans/${encodeURIComponent(planId)}/cold-wave/approve`,
+      {
+        method: 'POST',
+        headers: jsonHeaders(),
+        body: JSON.stringify(request),
+      },
+    )
+  },
+
+  rejectColdWaveProposal(
+    planId: string,
+    request: ColdWaveDecisionRequest,
+  ): Promise<StoredSeatingPlan> {
+    return requestJson<StoredSeatingPlan>(
+      `/api/v1/seating/plans/${encodeURIComponent(planId)}/cold-wave/reject`,
+      {
+        method: 'POST',
+        headers: jsonHeaders(),
+        body: JSON.stringify(request),
       },
     )
   },
@@ -272,5 +379,48 @@ export const apiClient = {
       mode: 'stream',
     })
     return `${API_BASE_URL}/api/v1/seating/plans/${encodeURIComponent(planId)}/exports/download?${query.toString()}`
+  },
+
+  async downloadExportFile(urlOrPath: string): Promise<Blob> {
+    if (!urlOrPath || urlOrPath.startsWith('//')) {
+      throw new ApiError(
+        'Protocol-relative download URLs are not permitted.',
+        { status: 400 },
+      )
+    }
+    const resolvedUrl = resolveBackendUrl(urlOrPath)
+    const attachBearer =
+      isBackendApiUrl(resolvedUrl) && Boolean(apiAuthBridge?.isAuthEnabled())
+
+    let fetchInit: RequestInit | undefined
+    if (attachBearer) {
+      const token = await apiAuthBridge!.getAccessToken()
+      if (!token) {
+        await apiAuthBridge!.onUnauthorized(
+          'Your session has expired. Please sign in again.',
+        )
+        throw new ApiError('Authentication required. Please sign in.', {
+          status: 401,
+        })
+      }
+      fetchInit = {
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      }
+    }
+
+    const response = await fetch(resolvedUrl, fetchInit)
+    if (!response.ok) {
+      if (attachBearer && response.status === 401) {
+        await apiAuthBridge!.onUnauthorized(
+          'Your session has expired. Please sign in again.',
+        )
+      }
+      throw new ApiError(`Download failed with HTTP ${response.status}`, {
+        status: response.status,
+      })
+    }
+    return response.blob()
   },
 }

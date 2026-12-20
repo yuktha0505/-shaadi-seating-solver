@@ -1,64 +1,100 @@
 # Shaadi Seating Solver
 
-**Winter-aware constrained wedding seating optimization and minimal-perturbation RSVP reoptimization, built for Winter Hacks 2026 (WeMakeDevs × AWS Builder Center).**
+**Winter-aware constrained wedding seating optimization, Cold Wave incident recovery, and minimal-perturbation RSVP reoptimization — deployed with React/Vite on Vercel, FastAPI + Google OR-Tools CP-SAT on AWS ECS Express Mode, Amazon Cognito, Amazon DynamoDB, and Amazon S3.**
+
+- **Live Frontend (Vercel):** https://shaadi-seating-solver.vercel.app
+- **Live Backend API (AWS ECS Express Mode, `ap-south-1`):** https://sh-4ed41e8593cf4db381dc031427343335.ecs.ap-south-1.on.aws
 
 ---
 
 ## Problem Statement & Why Winter-Aware Seating Matters
 
-Indian winter weddings (*shaadis*, *sangeet* nights, and outdoor shamiana receptions in December–January) frequently combine heated mandap/stage enclosures, sheltered side tents, and cold open-air lawn perimeters. Manual spreadsheet seating charts break down in practice for four connected reasons:
+Indian winter weddings (*shaadis*, *sangeet* nights, and outdoor shamiana receptions) frequently mix heated mandap/stage pavilions, sheltered neutral halls, and cold draught-exposed perimeter tables. Manual spreadsheet seating charts break down in practice for four connected reasons:
 
-1. **Thermal Vulnerability:** Seating elderly relatives (`dada`/`dadi`/`nana`/`nani`) in cold draught-exposed perimeter zones causes genuine winter discomfort, while heated seats are strictly limited.
+1. **Thermal Vulnerability:** Seating `REQUIRES_WARM` or `COLD_SENSITIVE` guests in draught-exposed zones causes genuine winter discomfort, while heated seats are strictly limited and physical zones can suffer heating degradation during an event.
 2. **Hard Accessibility Caps:** Wheelchair-accessible tables can safely accommodate only a bounded number of wheelchair users (`max_wheelchairs`), never to be silently exceeded.
-3. **Social & Family Structure:** Families want to sit together (`family_group_id`), VIPs belong near the stage, and incompatible pairs (`incompatible_guest_ids`) must never share a table.
-4. **Late RSVP Churn:** Adding 10 late guests and processing 5 last-minute cancellations typically forces naive seating algorithms (or human planners) to reshuffle dozens or hundreds of already-settled guests and printed table cards.
+3. **Social, Companion & Family Structure:** Companion groups (`companion_group_id`) must stay together at the same table, families want to sit together (`family_group_id`), VIPs belong near the stage, and incompatible pairs (`incompatible_guest_ids`) must never share a table.
+4. **Late RSVP Churn & Weather Incidents:** Adding late guests, processing last-minute cancellations, or handling a sudden Cold Wave heater failure often forces naive algorithms (or human planners) to reshuffle dozens or hundreds of already-settled guests and printed table cards.
 
-**Shaadi Seating Solver** models thermal zones, wheelchair limits, incompatibilities, and minimal guest-movement reoptimization explicitly inside an exact **Google OR-Tools CP-SAT** optimization pipeline backed by an independent constraint validator and AWS persistence adapters.
+**Shaadi Seating Solver** models physical venue zones, operational states (`NORMAL`, `REDUCED_HEATING`, `HEATER_FAILURE`, `UNAVAILABLE`), guest comfort tiers, accessibility caps, incompatibilities, and minimal-movement reoptimization inside an exact **Google OR-Tools CP-SAT** pipeline paired with an independent constraint validator.
 
 ---
 
-## Technical Architecture
+## Deployed Architecture (Verified December 20, 2026)
 
 ```text
-React + TypeScript + Vite SPA (frontend/)
-   │  VITE_API_BASE_URL + localStorage plan_id persistence
-   ▼
-FastAPI + Pydantic v2 Backend (backend/app/)
-   ├── OR-Tools CP-SAT Optimizer (optimizer/)
-   │      ├── Hard constraints: exact assignment, table capacity, wheelchair slots, incompatibilities, pins
-   │      ├── Soft objectives: elderly warmth, family cohesion, quiet zone, VIP stage
-   │      └── Two-stage lexicographic minimal-perturbation RSVP reoptimization
-   ├── Independent Validator (services/validator.py)
-   │      └── Decoupled hard/soft/RSVP verification — never trusts solver output blindly
-   ├── Persistence Store (storage/dynamodb_store.py & memory_store.py)
-   │      └── Versioned StoredSeatingPlan + optimistic concurrency locking (HTTP 409)
-   └── Private Object Storage (storage/s3_service.py)
-          └── .csv validation, path-safe UUID keys, SSE-S3 AES256, CSV/JSON exports
+Organizer Browser
+   ├──► https://shaadi-seating-solver.vercel.app (React + TypeScript + Vite on Vercel)
+   │       ├── Sign-in / Sign-out: Amazon Cognito Hosted UI (Authorization Code + PKCE S256)
+   │       └── User-isolated workspace storage + Bearer access token attachment (backend origin only)
+   │
+   └──► https://sh-4ed41e8593cf4db381dc031427343335.ecs.ap-south-1.on.aws
+           AWS ECS Express Mode (service: shaadi-seating-backend-448c, region: ap-south-1)
+           Image pulled from Amazon ECR (repository: shaadi-seating-backend)
+           FastAPI + Pydantic v2 + OR-Tools CP-SAT Backend
+             ├── Public Health Check: GET /health (returns status & active storage backend)
+             ├── Auth Verification (core/auth.py): RS256 JWT validation against Cognito JWKS,
+             │     enforcing issuer, expiry, token_use=access, client_id, and subject (sub)
+             ├── OR-Tools CP-SAT Optimizer (optimizer/cpsat_solver.py)
+             │     ├── Initial solve & 2-stage minimal-perturbation RSVP reoptimization
+             │     └── 4-stage lexicographic Cold Wave incident proposal solver
+             ├── Independent Validator (services/validator.py)
+             │     └── Decoupled hard/soft, RSVP, and Cold Wave verification
+             ├── Persistence Adapter (storage/dynamodb_store.py)
+             │     └── Amazon DynamoDB table: shaadi-seating-plans-test
+             │         (owner_id scoping, version + revision tracking, HTTP 409 conditional writes)
+             └── Object Storage Adapter (storage/s3_service.py)
+                   └── Amazon S3 bucket: shaadi-seating-data-[account-id]-ap-south-1-test
+                       (owner-prefixed CSV uploads, CSV/JSON exports, SSE-S3 AES-256, CORS for Vercel + local dev)
 ```
 
-### Why Not Lambda for the Optimizer?
+### Authentication, Persistence & Storage Responsibilities
 
-CP-SAT constraint solving runs multi-threaded native C++ workers (`num_workers=4`) inside the FastAPI process alongside Pydantic validation. Keeping the API and solver together on container compute (AWS App Runner / ECS Fargate) avoids cold-start latency, package-size overhead, and state-sync complexity while delegating durable state and artifacts to DynamoDB and S3.
+- **Amazon Cognito Authentication & Protected API Access:**
+  - The Vercel frontend uses `oidc-client-ts` with Cognito Hosted UI Authorization Code flow and PKCE (`S256`) using a public SPA client (no client secret).
+  - The frontend attaches `Authorization: Bearer <access_token>` only to backend API endpoints (never to S3 presigned URLs) and isolates local browser storage keys per authenticated user subject (`sub`).
+  - On FastAPI, only `GET /health` is public; all `/api/v1/*` endpoints require a verified `RS256` `token_use=access` JWT via `require_authenticated_actor`. Outside local unauthenticated memory-dev mode (`APP_ENV=development` with `STORAGE_BACKEND=memory`), startup fails closed if Cognito configuration is missing or `AUTH_ENABLED=false`.
+  - Plans and S3 keys are scoped by `owner_id` (derived strictly from the verified JWT `sub`). Nonexistent and foreign-owned plans return identical `404 Not Found` responses.
+- **Amazon DynamoDB Persistence (`shaadi-seating-plans-test`, `ap-south-1`):**
+  - Stores each `StoredSeatingPlan` snapshot atomically under partition key `plan_id` (`ConsistentRead=True` reads).
+  - Separates seating `version` (incremented only when guest-to-table assignments or active guest composition changes) from state `revision` (incremented on every persisted mutation, including RSVP staging and Cold Wave proposal creation/approval/rejection).
+  - Conditional `PutItem` expressions (`attribute_not_exists(plan_id)` on creation; `#ver`, `#rev`, and `pending_proposal_id` checks on mutations) enforce optimistic concurrency control and map stale writes to HTTP `409 Conflict`.
+- **Amazon S3 Object Storage (`shaadi-seating-data-[account-id]-ap-south-1-test`, `ap-south-1`):**
+  - Handles private `.csv` guest uploads (`.csv` extension, MIME type, UTF-8, and 5 MB limit checks) under owner-scoped `uploads/guests/<owner>/...` keys and seating-plan CSV/JSON exports under `exports/<owner>/<plan_segment>/v<version>/r<revision>_<uuid>_seating.<ext>`.
+  - Objects remain private with server-side `AES256` encryption; S3 bucket CORS (`GET`, `HEAD`, `AllowedHeaders: *`) allows the production origin (`https://shaadi-seating-solver.vercel.app`) alongside local development origins (`http://localhost:5173`, `http://127.0.0.1:5173`), and exports support both authenticated backend streaming and short-lived virtual-hosted SigV4 presigned URLs.
+- **Containerized Compute Choice (`AWS ECS Express Mode` + `Amazon ECR`):**
+  - Keeping FastAPI and OR-Tools' multi-threaded C++ CP-SAT workers (`num_workers=4`) together inside the non-root container (`shaadi-seating-backend-448c`, image from `shaadi-seating-backend`) avoids serverless package/memory packaging friction while delegating durable state and files to DynamoDB and S3.
 
 ---
 
-## CP-SAT Optimization & Minimal-Perturbation RSVP Reoptimization
+## CP-SAT Optimization, Minimal-Perturbation RSVP & Cold Wave Recovery
 
 ### Initial Seating Solve (`POST /api/v1/seating/optimize`, `POST /api/v1/seating/plans`)
-- **Hard constraints (never relaxed):** Every active guest is assigned to one table; table occupancy ≤ `capacity`; wheelchair users only sit at `wheelchair_accessible` tables with count ≤ `max_wheelchairs`; incompatible pairs cannot share a table; valid pinned table pins are honored.
-- **Weighted soft penalties:** Penalizes placing elderly or warm-seeking guests in `cold_draught` / unheated tables, splitting `family_group_id` clusters, missing quiet zones, or placing VIPs outside `vip_stage`.
-- **Independent Verification (`services/validator.py`):** Independently checks every hard constraint and computes preference trade-offs. Returns explicit `VALID`, `VALID_WITH_SOFT_VIOLATIONS`, `INVALID_HARD_CONSTRAINTS`, `INFEASIBLE`, or `SOLVER_TIMEOUT_OR_UNKNOWN` states.
+- **Hard constraints (never relaxed):** Every active guest is assigned to one non-unavailable table; table occupancy ≤ `capacity`; wheelchair users only sit at `wheelchair_accessible` tables with count ≤ `max_wheelchairs`; companion groups stay together; incompatible pairs cannot share a table; honored table pins are enforced.
+- **Weighted soft penalties:** Penalizes unmet comfort preferences (`REQUIRES_WARM`, `COLD_SENSITIVE`, `PREFERS_SHELTERED`), split `family_group_id` clusters, missing quiet zones, and VIPs seated outside `vip_stage`.
+- **Independent Verification (`services/validator.py`):** Independently inspects every assignment and reports `VALID`, `VALID_WITH_SOFT_VIOLATIONS`, `INVALID_HARD_CONSTRAINTS`, `INFEASIBLE`, or `SOLVER_TIMEOUT_OR_UNKNOWN`.
 
 ### Minimal-Perturbation RSVP Reoptimization (`POST /api/v1/seating/plans/{plan_id}/reoptimize`)
-- **Stage 1 (Lexicographic Movement Minimization):** Assigns explicit movement cost (`MOVE_PENALTY_BASE`, higher for VIP/elderly guests) whenever a continuing guest leaves their previous table, strictly enforcing all hard constraints on the updated active guest set.
-- **Stage 2 (Comfort Refinement):** Caps total movement at Stage 1's proven minimum bound and optimizes soft comfort preferences (elderly warmth, family cohesion, VIP stage) within that minimal disruption budget.
-- **Failure Safety:** If RSVP changes make constraints `INFEASIBLE` or the solver returns `UNKNOWN` on timeout, **no write is committed**, preserving the previous valid plan version (`previous_plan_preserved: true`).
+- **Stage 1 (Movement Minimization):** Minimizes weighted guest movement (`MOVE_PENALTY_BASE`, weighted higher for VIP/elderly guests) across continuing guests while enforcing all hard constraints on the updated roster.
+- **Stage 2 (Comfort Refinement):** Bounds total movement to Stage 1's result and optimizes comfort and family preferences within that disruption budget.
+- **Failure Safety:** If constraints become `INFEASIBLE` or the solver times out, **no write is committed** (`previous_plan_preserved: true`).
+
+### Cold Wave Incident Lifecycle (`cold-wave/propose`, `proposal`, `approve`, `reject`)
+- **4-Stage Lexicographic Solver:**
+  1. **Stage 1:** Minimize unprotected priority guests (`REQUIRES_WARM` and `COLD_SENSITIVE`), with the `REQUIRES_WARM` tie-break.
+  2. **Stage 2:** Minimize necessary table-pin overrides.
+  3. **Stage 3:** Minimize weighted guest movement.
+  4. **Stage 4:** Maximize comfort and family-cohesion bonuses minus thermal penalties.
+- **Safety & Pin-Override Guarantees:** Hard constraints are never relaxed, pending-proposal concurrency locks are respected (blocking RSVP/reoptimization mutations until resolved), any authorized Stage 2 table-pin override is explicitly recorded in `PinOverrideRecord`, and proposals are stored in `pending_cold_wave_proposal` without altering active seating until explicit approval.
 
 ---
 
-## Reproducible 400-Guest Benchmark Results
+## Reproducible Local 400-Guest Benchmark Results
 
-Run command (executed on Python 3.11.9 / OR-Tools 9.15.6755 with deterministic `seed=2026`):
+> [!NOTE]
+> The table below reflects **reproducible local benchmark execution** (Python 3.11.9 / OR-Tools 9.15.6755, deterministic `seed=2026`, `InMemoryPlanStore`), **not** a production ECS performance guarantee or SLA.
+
+Run command:
 
 ```powershell
 cd backend
@@ -73,87 +109,88 @@ $env:PYTHONPATH="."
 | **A. Full Reoptimization (`minimize_movement=False`)** | `FEASIBLE` | `5772.03` | **313** | **39** | `0` | `27` | `True` |
 | **B. Minimal-Perturbation (`minimize_movement=True`)** | `OPTIMAL` | `3027.59` | **1** | **8** | `0` | `30` | `True` |
 
-- **Measured Disruption Reduction:** Existing-guest moves dropped from **313** to **1** (**99.68% fewer displaced guests**) and affected tables dropped from **39** to **8** (**79.49% fewer disrupted tables**).
+- **Measured Local Disruption Reduction:** Existing-guest moves dropped from **313** to **1** (**99.68% fewer displaced guests**) and affected tables dropped from **39** to **8** (**79.49% fewer disrupted tables**).
 
 ---
 
-## AWS Services & Honest Verification Status
+## AWS & Application Verification Matrix
 
-Detailed resource specs, IAM policy, cost estimates, and security controls are documented in [docs/aws_architecture.md](docs/aws_architecture.md).
+This matrix strictly separates **verified live production behavior**, **mocked/offline unit tests**, and **functionality not yet fully verified in production**:
 
-| Service | Adapter & Capabilities Implemented | Verification Status |
-|---|---|---|
-| **Amazon DynamoDB** | `DynamoDBPlanStore` in [dynamodb_store.py](backend/app/storage/dynamodb_store.py): deterministic single-item snapshots, `attribute_not_exists(plan_id)` on v1 creation, `#ver = :expected_version` optimistic locking (`409 Conflict`), throttling & error handling | **Verified via mocked `boto3` unit tests** (`FakeDynamoDBClient`). **Not run against live AWS:** active IAM user `arn:aws:iam::468172542753:user/Yuktha` returned `AccessDeniedException` on `dynamodb:ListTables`. |
-| **Amazon S3** | `S3StorageService` in [s3_service.py](backend/app/storage/s3_service.py): `.csv`/MIME/5 MB/UTF-8 validation, path-safe UUID keys, private `AES256` objects, short-lived presigned URLs, scoped streaming downloads | **Verified via mocked `boto3` unit tests** (`FakeS3Client`). **Not run against live AWS:** active IAM user returned `AccessDenied` on `s3:ListAllMyBuckets`. |
-| **Local Fallback (Non-AWS)** | `InMemoryPlanStore` + `LocalObjectStorageService` when `STORAGE_BACKEND=memory` | **Verified live** end-to-end across REST endpoints & export downloads (explicitly non-durable, memory-only; not AWS persistence). |
+| Capability / Component | Verified Live in Production (Dec 20, 2026) | Mocked / Offline Automated Tests | Not Fully Verified Live in Production |
+|---|---|---|---|
+| **ECS Backend Health & Storage Mode** | `GET /health` returned HTTP `200` and confirmed `"storage_backend": "dynamodb"` on `shaadi-seating-backend-448c`. | Covered via FastAPI `TestClient` tests. | Multi-task autoscaling behavior under sustained production load. |
+| **Cognito Auth & Session Protection** | Hosted UI login, authenticated dashboard access, `401` rejection of unauthenticated protected API requests, and logout/session protection verified. | Offline `RS256` JWKS verification (`test_auth_and_ownership.py`) and mocked OIDC + `<StrictMode>` Vitest tests (`authWorkspace.test.tsx`). | 60-minute access-token expiry / live silent refresh cycle and live two-account cross-tenant `404` probe. |
+| **DynamoDB Persistence & Revisions** | Plan creation, retrieval, updates, RSVP mutations, revision increments, and browser refresh reload against `shaadi-seating-plans-test` verified. | Conditional writes, optimistic locking (`409`), and rollback safety covered via `FakeDynamoDBClient` (`test_aws_dynamodb.py`, `test_cold_wave_phase3_lifecycle.py`). | — |
+| **CP-SAT Seating Optimization** | Live 48-guest sample optimization solved in `34.26 ms`, returning `VALID_WITH_SOFT_VIOLATIONS` (0 hard violations; soft preference trade-offs preserved and displayed). | Initial solve, 2-stage RSVP reoptimization, 4-stage Cold Wave solver, and validator invariants covered across backend Pytest suites. | Live production `400`-guest stress run on ECS Fargate. |
+| **Guest Management, RSVP & Physical Zones** | Guest management, RSVP mutation flows, and physical venue zone loading verified in the deployed app. | Full form state, `comfort_requirement`/`companion_group_id` metadata, and pending-proposal locks tested in Vitest. | — |
+| **Cold Wave Incident UI & Lifecycle** | Cold Wave workspace and pending proposal details loaded with physical venue zones. | Full propose/approve/reject lifecycle, revision vs. version invariants, and 409 recovery covered in backend Pytest and frontend `coldWave.test.tsx`. | End-to-end live Cold Wave approval/rejection transition in production. |
+| **S3 CSV Upload & Plan Exports** | CSV export, JSON export, CSV upload, and CSV preview/validation verified against `shaadi-seating-data-[account-id]-ap-south-1-test` with Vercel CORS enabled. | Upload validation, path-safe owner keys, presigned SigV4 formatting, and CSV export parity tested via `FakeS3Client` and Vitest. | **Final CSV import/commit** into an active plan was not verified live in production. |
 
 ---
 
-## Setup, Clean-State Demo & Deployment
+## Deployed Walkthrough & Local Development Setup
 
-### 1. Backend Setup (`backend/`)
+### A. Live Deployed Walkthrough (`https://shaadi-seating-solver.vercel.app`)
+
+1. Open https://shaadi-seating-solver.vercel.app and click **Sign In** to authenticate via Amazon Cognito Hosted UI (PKCE `S256` flow).
+2. Confirm the header/sidebar shows your signed-in identity and **Solver API Online** (backed by the live ECS Express service).
+3. On **Organizer Dashboard**, click **Load & Optimize Sample Wedding** to create a DynamoDB-persisted plan from the 48-guest, 6-table *Jaipur Royal Winter Sangeet* dataset (observed production solve completed in `34.26 ms` with status `VALID_WITH_SOFT_VIOLATIONS` — 0 hard violations alongside explicitly surfaced soft trade-offs). Refresh the browser to verify the same plan reloads from DynamoDB (`ConsistentRead=True`).
+4. Open **Venue & Tables** and **Seating Chart** to inspect physical venue zones, operational vs. structural capacities, and per-table winter/accessibility rationales.
+5. Open **Guest Management** to inspect/edit guest comfort metadata (`comfort_requirement`, `companion_group_id`), or test **Upload Guest CSV** to validate and preview a CSV stored in S3 (preview/validation verified; final CSV import/commit remains unverified in live production).
+6. Open **RSVP Reoptimization** to stage RSVP changes and inspect revision tracking (`r1` → `r2`, optimistic locking) or run minimal-perturbation reoptimization (`v1` → `v2`).
+7. Open **Cold Wave Mode** to inspect physical zones and Cold Wave proposal details side by side against the active plan.
+8. Open **Export Plan** to generate and download CSV and JSON seating exports backed by private S3 storage.
+9. Click **Sign Out** to confirm Cognito logout redirects cleanly back to the sign-in gate and clears user-scoped workspace state.
+
+### B. Local Development Setup (`STORAGE_BACKEND=memory`, Auth Optional)
+
+Unauthenticated local development remains available strictly when `APP_ENV=development` and `STORAGE_BACKEND=memory`:
 
 ```powershell
+# 1. Backend (in backend/)
 cd backend
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-Copy-Item ..\.env.example .env
 uvicorn app.main:app --host 127.0.0.1 --port 8000
-```
 
-### 2. Frontend Setup (`frontend/`)
-
-```powershell
-cd frontend
+# 2. Frontend (in frontend/)
+cd ..\frontend
 npm install
 Copy-Item .env.example .env.local
 npm run dev -- --host 127.0.0.1 --port 5173
 ```
 
-### 3. Clean-State Step-by-Step Demo Walkthrough
+To enable live Cognito locally without altering default workflows, create untracked gitignored env files (e.g., `backend/.env.cognito.local` passed with `uvicorn --env-file .env.cognito.local` and `frontend/.env.development.local`).
 
-1. Ensure the backend (`http://127.0.0.1:8000`) and frontend (`http://127.0.0.1:5173`) are running with fresh `STORAGE_BACKEND=memory` state (clear browser `localStorage` key `shaadi_active_plan_id` or click **Switch / Reset** if a prior session exists).
-2. Open `http://127.0.0.1:5173` — confirm sidebar reports **Solver API Online**.
-3. On **Organizer Dashboard**, click **Load & Optimize Sample Wedding** to load the 48-guest, 6-table *Jaipur Royal Winter Sangeet* dataset and persist Plan `v1`.
-4. Open **Venue & Tables**, click **Validate Venue & Capacity**, and inspect warm/heated seats (`28`), VIP stage (`8`), cold/draught (`8`), and wheelchair slots (`6`).
-5. Open **Seating Chart**, inspect the zone-grouped layout, and click any table (e.g., `T1`) to verify winter/accessibility solver rationales in the Table Inspector.
-6. Open **Optimization Results** to inspect hard-constraint validity (`0` hard violations) and explained soft preference trade-offs.
-7. Open **RSVP Reoptimization**, click **Stage Demo RSVP Burst (+10 New Guests, -5 Cancellations)**, keep **Compute real full-reoptimization baseline comparison** checked, and click **Reoptimize Plan (Minimize Guest Movement)**.
-8. Inspect the **v1 → v2** comparison cards (`existing_guests_moved`, `tables_affected_count`, calculated movement reduction vs. unconstrained `/seating/optimize`), per-guest movement log, and highlighted seating chart below.
-9. Open **Export Plan** and click **Export & Download CSV** and **Export & Download JSON** to verify byte sizes and file downloads.
-
-### 4. Testing & Build Commands
+### C. Automated Test & Build Commands
 
 ```powershell
-# Backend (33 tests)
+# Backend suite (99 collected Pytest tests across unit, Cold Wave, auth/ownership, and mocked AWS adapters)
 cd backend
 .\.venv\Scripts\python.exe -m pytest -v
 
-# Frontend (6 Vitest tests, oxlint, TypeScript + Vite production build)
+# Frontend suite (75 Vitest tests across 6 files, Oxlint, TypeScript + Vite production build)
 cd ..\frontend
 npm test
 npm run lint
 npm run build
 ```
 
-### 5. Container & Production Deployment Plan
-
-- **Backend Container:** [backend/Dockerfile](backend/Dockerfile) packages FastAPI, OR-Tools, bundled demo dataset (`app/data/winter_sangeet_venue.json`), non-root `appuser`, and `/health` check for **AWS App Runner** or **Amazon ECS (Fargate)**. *(Note: Local Docker CLI 29.7.2 is installed, but the local Docker Desktop engine daemon was stopped during evaluation so container build remains unexecuted locally.)*
-- **Frontend Static Hosting:** Deploy `frontend/dist/` (generated by `npm run build`, zero secrets included) to **Amazon S3 + CloudFront** or **AWS Amplify Hosting**, setting build-time `VITE_API_BASE_URL` to your deployed backend HTTPS URL and setting `CORS_ORIGINS` on the backend to your frontend origin.
-- **Persistence:** Configure backend environment variables `STORAGE_BACKEND=dynamodb`, `AWS_REGION=ap-south-1`, `AWS_DYNAMODB_TABLE`, and `AWS_S3_BUCKET` with an IAM task role using the least-privilege policy in [docs/aws_architecture.md](docs/aws_architecture.md).
-
 ---
 
-## Limitations & Competition vs. Production Boundaries
+## Limitations
 
-- **Competition-Demo Ready, Not Full Production Ready:** Authentication/RBAC, multi-tenant organizer accounts, rate limiting, and audit trails are intentionally omitted for hackathon scope.
-- **Live AWS Verification:** DynamoDB and S3 adapters were verified against mocked `boto3` errors/conditions, not against live AWS tables/buckets (blocked by IAM permissions).
-- **Browser Automation Verification:** Interactive Chrome DevTools visual inspection could not connect because Chrome remote debugging (`DevToolsActivePort`) was unavailable on the test machine; UI flows were verified via Vitest + React Testing Library and live HTTP E2E requests.
-- **Three-Minute Judge Demo Script:** See [docs/DEMO_SCRIPT.md](docs/DEMO_SCRIPT.md).
+- **Test-Named Persistence Resources in Current Deployment:** The live ECS service currently points to `shaadi-seating-plans-test` (DynamoDB) and `shaadi-seating-data-[account-id]-ap-south-1-test` (S3) configured in `ap-south-1`.
+- **Unverified Production Paths:** Final CSV import/commit into a plan, live end-to-end Cold Wave approval/rejection mutation, 60-minute token refresh expiry behavior, and live two-user cross-tenant rejection have not all been separately exercised end-to-end against production.
+- **No In-App Plan Deletion or Listing Endpoint:** Plans are retrieved directly by `plan_id` (`GET /api/v1/seating/plans/{plan_id}`); there is no `GET /api/v1/seating/plans` listing route or `DELETE` endpoint (and `DynamoDBPlanStore.clear()` raises `NotImplementedError`).
+- **Operational Scope:** Deployed as a single-region (`ap-south-1`) hackathon/demo deployment without claimed SLAs, automated point-in-time recovery (PITR) guarantees, WAF/rate-limiting tiers, or CloudWatch alerting guarantees.
+- **Solver Guarantees:** Optimization does **not** guarantee zero soft preference violations—complex constraints produce `VALID_WITH_SOFT_VIOLATIONS`, and hard-constrained/time-bounded runs surface explicit `INFEASIBLE` or `FEASIBLE` (unproven optimum) diagnostics rather than silent relaxations.
+- **Demo Script:** See [docs/DEMO_SCRIPT.md](docs/DEMO_SCRIPT.md).
 
 ---
 
 ## Credits
 
-Built using **FastAPI**, **Pydantic v2**, **Google OR-Tools CP-SAT**, **Uvicorn**, **boto3**, **React**, **TypeScript**, **Vite**, **Tailwind CSS**, **Lucide Icons**, **Pytest**, and **Vitest**. Architecture, code, testing, and documentation were authored with AI coding agent assistance under explicit verification constraints.
+Built using **FastAPI**, **Pydantic v2**, **Google OR-Tools CP-SAT**, **Uvicorn**, **boto3**, **PyJWT**, **React**, **TypeScript**, **Vite**, **Tailwind CSS**, **oidc-client-ts**, **Lucide Icons**, **Pytest**, and **Vitest**.
