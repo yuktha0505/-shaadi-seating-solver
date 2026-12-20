@@ -191,6 +191,15 @@ npm run build
 
 ---
 
+## Documentation
+
+- [AWS Architecture & Deployment Reference](docs/aws_architecture.md) — Cognito JWT verification, DynamoDB optimistic locking, S3 upload/export isolation, ECS Express Mode, and least-privilege IAM design.
+- [Deployed Demo Script](docs/DEMO_SCRIPT.md) — Step-by-step walkthrough of the live Vercel + AWS deployment, distinguishing verified live flows from offline-tested paths.
+- [Historical Phase 1–2 Architecture Snapshot](docs/architecture.md) — Early module layout and two-stage minimal-perturbation notes from Phases 1–2.
+- [400-Guest Benchmark JSON](docs/phase2_benchmark_results.json) — Authoritative local 400-guest RSVP reoptimization benchmark data.
+
+---
+
 ## Credits
 
 Built using **FastAPI**, **Pydantic v2**, **Google OR-Tools CP-SAT**, **Uvicorn**, **boto3**, **PyJWT**, **React**, **TypeScript**, **Vite**, **Tailwind CSS**, **oidc-client-ts**, **Lucide Icons**, **Pytest**, and **Vitest**.

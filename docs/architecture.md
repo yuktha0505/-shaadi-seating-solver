@@ -1,4 +1,9 @@
-# Shaadi Seating Solver — Architecture (Phases 1 & 2)
+# Shaadi Seating Solver — Historical Phase 1–2 Architecture Snapshot
+
+> [!NOTE]
+> **Historical Snapshot (Phases 1 & 2):** This document captures the original early local-memory Phase 1–2 architecture and has not been updated for Cold Wave incident recovery, Amazon Cognito JWT authentication, DynamoDB/S3 persistence adapters, or the deployed Vercel + AWS ECS Express Mode stack.
+> - For the current project overview, deployed architecture, verification matrix, and setup instructions, see [README.md](../README.md).
+> - For current AWS infrastructure, Cognito authentication, DynamoDB/S3 persistence, and least-privilege IAM details, see [docs/aws_architecture.md](aws_architecture.md).
 
 ## Module Separation
 
@@ -41,9 +46,11 @@ api/routes.py
 
 ## Executed 400-Guest RSVP Benchmark (`seed=2026`, `40` tables / `410` seats, `+10` added, `-5` cancelled)
 
-Stored in [phase2_benchmark_results.json](phase2_benchmark_results.json):
+Current benchmark source of truth: [phase2_benchmark_results.json](phase2_benchmark_results.json) (matching `README.md`):
 
 | Strategy (`time_limit=5.0s`, `workers=4`) | Status | Duration (ms) | Existing Guests Moved | Tables Affected | Objective | Hard Viol. | Soft Viol. | Valid |
-|---|---|---:|---:|---:|---:|---:|---:|---:|
-| **A. Full Reoptimization (`minimize_movement=False`)** | `FEASIBLE` | `5986.49` | `305` | `38` | `4023.0` | `0` | `32` | `True` |
-| **B. Minimal-Perturbation (`minimize_movement=True`)** | `FEASIBLE` (`Stage1=OPTIMAL`) | `5469.37` | **`1`** | **`7`** | `4001.0` | `0` | `34` | `True` |
+|---|---|---:|---:|---:|---:|---:|---:|---|
+| **A. Full Reoptimization (`minimize_movement=False`)** | `FEASIBLE` | `5772.03` | `313` | `39` | `4089.0` | `0` | `27` | `True` |
+| **B. Minimal-Perturbation (`minimize_movement=True`)** | `OPTIMAL` | `3027.59` | **`1`** | **`8`** | `4042.0` | `0` | `30` | `True` |
+
+*(Historical reference note: an earlier pre-final Phase 2 snapshot in this file recorded `5986.49 ms` / `305` moved / `38` tables for Strategy A and `5469.37 ms` / `1` moved / `7` tables for Strategy B; [phase2_benchmark_results.json](phase2_benchmark_results.json) supersedes those earlier numbers.)*

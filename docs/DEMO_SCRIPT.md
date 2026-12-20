@@ -1,27 +1,44 @@
-# Shaadi Seating Solver — 3-Minute Competition Demo Script
+# Shaadi Seating Solver — Deployed Walkthrough & Demo Script
 
-**Target Duration:** 2 minutes 50 seconds (max 3:00)  
-**Setup Before Recording:** Start backend (`uvicorn app.main:app --port 8000`) and frontend (`npm run dev -- --port 5173`), ensure a clean state (`Switch / Reset` if a prior plan is cached), and open `http://127.0.0.1:5173`.
+**Live Frontend (Vercel):** https://shaadi-seating-solver.vercel.app\
+**Live Backend API (AWS ECS Express Mode, `ap-south-1`):** https://sh-4ed41e8593cf4db381dc031427343335.ecs.ap-south-1.on.aws\
+**Prerequisites Before Recording:** Have a valid organizer account already provisioned in the configured Amazon Cognito User Pool (do not expose credentials on screen), or use local `APP_ENV=development` + `STORAGE_BACKEND=memory` for offline local rehearsals.
+
+> [!NOTE]
+> **Verification Status Transparency:** This walkthrough distinguishes between flows **verified live on the deployed Vercel + AWS stack (December 20, 2026)** and steps **verified via mocked/offline automated tests or local runs** that have not yet been executed end-to-end against production.
 
 ---
 
-### 0:00–0:25 — Problem & Product Introduction (Organizer Dashboard)
-- **Visual:** Start on **Organizer Dashboard** onboarding screen (`Solver API Online` visible in sidebar).
-- **Script:** *"At North Indian winter weddings in December and January, outdoor shamiana receptions mix heated mandap enclosures with cold open-air perimeter tables. Planners spend hours balancing elderly warmth, wheelchair slots, and family conflicts—only for 10 late RSVPs and 5 cancellations to blow up the entire chart right before the event. Shaadi Seating Solver solves both problems using OR-Tools CP-SAT, an independent constraint validator, and AWS-backed versioned storage."*
-- **Action:** Click **Load & Optimize Sample Wedding**. Wait ~1 second for Plan `v1` (`48` guests, `6` tables) to appear.
+### 1. Open Deployed App & Authenticate via Cognito Hosted UI *(Verified Live)*
+- **Action:** Open `https://shaadi-seating-solver.vercel.app` and click **Sign in with Cognito**. Complete sign-in on the Amazon Cognito Hosted UI (`Authorization Code + PKCE S256` flow).
+- **Show:** After callback redirect, point out your signed-in organizer identity and **Solver API Online** in the sidebar/header. Explain that `GET /health` is public (`storage_backend: dynamodb`), while every `/api/v1/*` route rejects unauthenticated requests with `HTTP 401` and scopes created plans strictly to the verified JWT subject (`sub`).
 
-### 0:25–0:55 — Winter-Aware Zones & Accessibility Constraints (Venue & Tables)
-- **Visual:** Switch to **Venue & Tables**, click **Validate Venue & Capacity**.
-- **Script:** *"Our model treats venue zones thermally: 28 warm/sheltered seats and 8 VIP stage seats versus 8 cold draught perimeter seats, plus explicit wheelchair slot caps—6 accessible slots across 3 tables—never silently relaxed."*
+### 2. Organizer Dashboard & Initial Winter-Aware Optimization *(Verified Live)*
+- **Action:** On **Organizer Dashboard**, click **Load & Optimize Sample Wedding** to optimize the 48-guest, 6-table *Jaipur Royal Winter Sangeet* dataset and persist Plan `v1` (`r1`) to Amazon DynamoDB (`shaadi-seating-plans-test`).
+- **Show:** Point out the observed solve time (`34.26 ms` in live production testing) and validation badge (`VALID_WITH_SOFT_VIOLATIONS` — `0` hard constraint violations alongside transparently surfaced soft trade-offs). Refresh the browser to confirm the dashboard reloads the same plan directly from DynamoDB (`ConsistentRead=True`).
 
-### 0:55–1:25 — Interactive Seating Generation & Table Rationale (Seating Chart + Optimization Results)
-- **Visual:** Open **Seating Chart**, point out the *Illustrative Seating Layout* legend, click table `T1` to open the **Table Inspector**, then briefly show **Optimization Results**.
-- **Script:** *"Every assignment in the seating chart explains itself—showing why elderly and wheelchair guests are anchored in heated accessible tables while incompatible pairs are strictly separated. On Optimization Results, an independent validator decoupled from OR-Tools verifies zero hard violations and surfaces any minor soft trade-offs transparently."*
+### 3. Physical Venue Zones & Seating Chart Inspection *(Verified Live)*
+- **Action:** Open **Venue & Tables**, click **Validate Venue & Capacity**, then switch to **Seating Chart**.
+- **Show:** Highlight physical venue zones (distinguishing operational vs. structural capacities and thermal classifications across heated pavilions, sheltered tables, and cold draught tables) plus explicit wheelchair accessibility caps (`max_wheelchairs`). Click a table to show per-guest comfort tiers (`REQUIRES_WARM`, `COLD_SENSITIVE`, `PREFERS_SHELTERED`) and conflict rules in the inspector, then briefly view **Optimization Results** for the independent `services/validator.py` report.
 
-### 1:25–2:25 — Flagship Moment: RSVP Changes & Minimal-Disruption Comparison (RSVP Reoptimization)
-- **Visual:** Open **RSVP Reoptimization** (`v1`). Click **Stage Demo RSVP Burst (+10 New Guests, -5 Cancellations)**, leave baseline comparison checked, and click **Reoptimize Plan (Minimize Guest Movement)**.
-- **Script:** *"Now for the flagship workflow: 10 guests arrive late and 5 cancel. Our two-stage lexicographic CP-SAT solver minimizes movement of already-seated guests first, then optimizes winter comfort within that disruption bound. Compare the live outputs on `v1 -> v2`: minimal-perturbation moves **zero** existing guests across just 3 tables in under 70 milliseconds, whereas stateless unconstrained reoptimization on the exact same updated roster reshuffles 8 existing guests—and in our reproducible 400-guest benchmark, movement drops from **313** displaced guests to **1**, a **99.68%** reduction. Below, every guest transition has a verified explanation, and affected tables highlight directly in the chart."*
+### 4. Guest Management & S3 CSV Upload / Preview *(Partial Live Verification)*
+- **Action:** Open **Guest Management** to inspect or edit guest metadata (`comfort_requirement`, `companion_group_id`, elderly/wheelchair flags, family group). Click **Upload Guest CSV** to upload a CSV to private S3 storage (`shaadi-seating-data-[account-id]-ap-south-1-test`) and inspect the validation preview.
+- **Verification Boundary:** Guest management edits, S3 CSV upload, and CSV preview/validation are **verified live in production**. **Final CSV import/commit** into an active plan is covered by automated offline tests (`FakeS3Client` + Vitest), not yet verified live in production.
 
-### 2:25–2:50 — Exports & AWS Architecture Close (Export Plan + Wrap)
-- **Visual:** Open **Export Plan**, click **Export & Download CSV** and **Export & Download JSON**.
-- **Script:** *"Organizers export venue-ready CSV and JSON rosters immediately. Behind the scenes, the backend integrates DynamoDB optimistic version locking and private AES-256 S3 uploads/presigned downloads—fully tested locally and ready to point at live AWS tables and buckets with zero code changes. Thank you."*
+### 5. RSVP Changes & Minimal-Perturbation Reoptimization *(Verified Live + Reproducible Local Benchmark)*
+- **Action:** Open **RSVP Reoptimization**, click **Stage Demo RSVP Burst (+10 New Guests, -5 Cancellations)** to observe revision-tracked staging with optimistic concurrency control, then run **Reoptimize Plan (Minimize Guest Movement)** (`v1` -> `v2`).
+- **Show:** Explain the two-stage lexicographic CP-SAT solver: Stage 1 minimizes weighted existing-guest churn; Stage 2 optimizes winter comfort within that disruption bound, preserving the previous plan on infeasibility/timeout. For large-scale context, cite the reproducible local 400-guest benchmark in [phase2_benchmark_results.json](phase2_benchmark_results.json) (not a live production stress test): existing-guest movement drops from **313** moved guests (`39` affected tables, `5772.03 ms`) under unconstrained reoptimization to **1** moved guest (`8` affected tables, `3027.59 ms`) — a **99.68%** displacement reduction.
+
+### 6. Cold Wave Incident Proposal, Review & Lifecycle *(Proposal View Verified Live; Transition Offline-Tested)*
+- **Action:** Open **Cold Wave Mode** to view physical venue zones side by side with the active plan, select a zone and degraded operational state (`REDUCED_HEATING`, `HEATER_FAILURE`, or `UNAVAILABLE`), and click **Generate Incident Proposal** to inspect proposed reassignments (`PinOverrideRecord` overrides, protected/unprotected priority guests, and movement comparison), **Approve Proposal**, or **Reject Proposal**.
+- **Explain Guarantees:** Highlight the 4-stage lexicographic Cold Wave solver, the pending-proposal concurrency lock (blocking conflicting RSVP/CSV mutations until resolved), and the separation between non-destructive proposal storage (`revision` increment only) and active chart commit (`version` increment on approval).
+- **Verification Boundary:** Loading the Cold Wave workspace, physical zones, and pending proposal details is **verified live in production**. End-to-end live **Approve Proposal** / **Reject Proposal** state transitions in production remain **not yet verified live** (verified in automated Pytest `test_cold_wave_phase3_lifecycle.py` and Vitest `coldWave.test.tsx`).
+
+### 7. S3-Backed CSV & JSON Plan Exports *(Verified Live)*
+- **Action:** Open **Export Plan** and click **Export & Download CSV** and **Export & Download JSON**.
+- **Show:** Point out that exports are written to owner-scoped private S3 prefixes (`SSE-S3 AES256`) and delivered via authenticated streaming or short-lived virtual-hosted SigV4 presigned URLs with Vercel-origin S3 CORS configured.
+
+### 8. Sign Out & Protected-Session Behavior *(Verified Live)*
+- **Action:** Click **Sign out** in the sidebar.
+- **Show:** Confirm Cognito Hosted UI logout redirects cleanly back to the **Sign in with Cognito** gate, clears user-scoped browser storage, and leaves protected backend API routes returning `HTTP 401` without a valid Bearer access token.
+- **Verification Boundary Note:** Live 60-minute access-token expiry / silent refresh and a live two-account cross-tenant `404` probe have not been executed end-to-end against production; both are covered by offline automated tests (`test_auth_and_ownership.py` and `authWorkspace.test.tsx`).

@@ -1,6 +1,6 @@
 # Cold Wave Phase 4 — Frontend Integration Audit
 
-**Repository:** `C:\Users\yukth\OneDrive\Documents\Desktop\idea\shaadi-seating-solver`\
+**Repository:** `shaadi-seating-solver`\
 **Audit Scope:** Read-only inspection of `frontend/src` and Cold Wave Phases 1–3 backend contracts (`backend/app`) to plan safe Phase 4 Cold Wave frontend integration.\
 **Backend Baseline Verified:** `74 passed, 0 failed, 0 skipped` (Phases 1–3 backend tests + existing regression tests).\
 **Application Code Changes During Audit:** None (`0` application, test, dependency, or configuration files created or modified; only this audit document was written).
